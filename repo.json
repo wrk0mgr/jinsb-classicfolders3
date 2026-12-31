@@ -5,12 +5,12 @@
   {
    "id": "com.cf3.classicfolders3",
    "name": "ClassicFolders 3",
-   "version": "1.0.14",
+   "version": "1.0.15",
    "author": "CoolStar / Lizynz / jinsb port",
-   "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): centered Liquid Glass water-droplet morphing folder expanding outward directly over the folder icon.",
+   "description": "水滴文件夹（iOS 27+ jinsb）：以文件夹自身为圆心向四周液态玻璃水滴扩散并覆盖自身，周围主屏幕图标同步向四面波纹推开。",
    "section": "Home Screen",
-   "file": "packages/com.cf3.classicfolders3-1.0.14.json",
-   "sha256": "4a8a46b66f7d2648996424b4517f1728101d65458acb2a1c21d065a596200017",
+   "file": "packages/com.cf3.classicfolders3-1.0.15.json",
+   "sha256": "270c263580e745f10a9ae7e47dc84f229c49f96163f3ab1470df5520ff762b70",
    "icon": "icons/com.cf3.classicfolders3.png"
   }
  ],
