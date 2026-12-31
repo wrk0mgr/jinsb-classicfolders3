@@ -5,12 +5,12 @@
   {
    "id": "com.cf3.classicfolders3",
    "name": "ClassicFolders 3",
-   "version": "1.0.13",
+   "version": "1.0.14",
    "author": "CoolStar / Lizynz / jinsb port",
-   "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): native Liquid Glass water-droplet spring pop-open folder drawer with fluid Home Screen icon shifting.",
+   "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): centered Liquid Glass water-droplet morphing folder expanding outward directly over the folder icon.",
    "section": "Home Screen",
-   "file": "packages/com.cf3.classicfolders3-1.0.13.json",
-   "sha256": "c585a78f28b2ee942f489571429add3c704cf8aaca5fdcd1770cf09570e01360",
+   "file": "packages/com.cf3.classicfolders3-1.0.14.json",
+   "sha256": "4a8a46b66f7d2648996424b4517f1728101d65458acb2a1c21d065a596200017",
    "icon": "icons/com.cf3.classicfolders3.png"
   }
  ],
