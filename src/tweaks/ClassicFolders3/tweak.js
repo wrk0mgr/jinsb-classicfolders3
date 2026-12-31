@@ -1,28 +1,32 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.4)
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.5)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
-//   - Defaults to Apple's native iOS 27 Liquid Glass folder style (reuses SpringBoard's native
-//     SBFloatyFolderBackgroundClipView / _newPageBackgroundView, with UIGlassEffectStyleClear fallback).
-//   - Seamless Liquid Glass directional pointer arrow enabled by default (matches card material & rim).
-//   - Fixes bottom-row icon label legibility shadow clipping by matching SBIconListView's exact
-//     row stride (94pt) and extending scrollView cleanly to the bottom of the glass card.
-//   - Lean 16 block-free hooks + cached SpringBoard references (0 block hooks, zero open/close stutter).
+//   - Fuses pointer arrow & folder card into a single unbroken Liquid Glass shape via UIGlassContainerEffect.
+//   - Uses a scoped SBHCustomIconListLayoutProvider ONLY on open SBFloatyFolderView (never mutates the
+//     global SBIconLocationFolder 3x3 config, so new & edited closed folder icons stay native 3x3).
+//   - Edit mode fixes: generous TOP_INSET (14pt) + edit header spacing so delete (-) badges never clip;
+//     folder title renaming works reliably (sets open state, brings titleField to front, hooks textField
+//     delegate lifecycle, and shifts card above the keyboard while typing).
+//   - Zero @? block-bearing hooks (21 block-free hooks total) + cached SpringBoard references.
 
 (function () {
   "use strict";
 
-  const ARROW_H_ON = 10.0;
-  const ARROW_BOX = 16.0;
+  const ARROW_H_ON = 11.0;
+  const ARROW_BOX_GLASS = 20.0;
+  const ARROW_BOX_BLUR = 16.0;
   const ARROW_ROT = [0.70710678, 0.70710678, -0.70710678, 0.70710678, 0.0, 0.0]; // 45 deg
-  const TITLE_H = 44.0;
+  const TITLE_H_NORMAL = 38.0;
+  const TITLE_H_EDIT = 50.0;
   const DOTS_H = 22.0;
   const GRID_ROWS = 4;
   const ICON_H = 61.0;
   const ROW_STRIDE = 94.0;
-  const TOP_INSET = 4.0;
+  // 14pt top inset & 16pt side inset keep edit-mode delete (-) badges (which extend ~10pt outside icons) 100% unclipped
+  const TOP_INSET = 14.0;
   const BOTTOM_INSET = 32.0;
-  const SIDE_INSET = 14.0;
-  // Exact 4-row height so SBIconListView computes stride = (379 - 4 - 32 - 61) / 3 = 94.0pt
-  const FULL_LIST_H = TOP_INSET + (GRID_ROWS - 1) * ROW_STRIDE + ICON_H + BOTTOM_INSET; // 379pt
+  const SIDE_INSET = 16.0;
+  // Exact 4-row height so SBIconListView computes stride = (389 - 14 - 32 - 61) / 3 = 94.0pt
+  const FULL_LIST_H = TOP_INSET + (GRID_ROWS - 1) * ROW_STRIDE + ICON_H + BOTTOM_INSET; // 389pt
   // Extra vertical room below last row's text (~80pt from row top) so _UILegibilityView shadow never clips
   const LABEL_TAIL_CLEARANCE = 14.0;
 
@@ -34,23 +38,28 @@
   let pendingOpen = null;
   let suppressLayout = false;
   let tweakOn = true;
-  let loggedNativeProbe = false;
+  let loggedProviderStatus = false;
+  let loggedGlassStatus = false;
 
   // Cached SpringBoard classes & long-lived views (avoids repeated IPC on every folder tap)
   const C = {
+    NSDictionary: cls("NSDictionary"),
     UIView: cls("UIView"),
     UIColor: cls("UIColor"),
     UIFont: cls("UIFont"),
     UILabel: cls("UILabel"),
     UIBlurEffect: cls("UIBlurEffect"),
     UIGlassEffect: cls("UIGlassEffect"),
+    UIGlassContainerEffect: cls("UIGlassContainerEffect"),
     UIVisualEffectView: cls("UIVisualEffectView"),
     UITapGestureRecognizer: cls("UITapGestureRecognizer"),
     SBIconController: cls("SBIconController"),
     SBFloatyFolderController: cls("SBFloatyFolderController"),
     SBFloatyFolderView: cls("SBFloatyFolderView"),
     SBFolderController: cls("SBFolderController"),
-    SBFolderControllerBackgroundView: cls("SBFolderControllerBackgroundView")
+    SBFolderControllerBackgroundView: cls("SBFolderControllerBackgroundView"),
+    SBIconListFlowLayout: cls("SBIconListFlowLayout"),
+    SBHCustomIconListLayoutProvider: cls("SBHCustomIconListLayoutProvider")
   };
 
   let cachedIM = null;
@@ -61,10 +70,14 @@
   let cachedHomeBackdrops = [];
   let cachedCornerR = 0.0;
 
-  // Saved stock SBIconLocationFolder grid configuration
-  let configuredGridCfg = null;
-  let stockGrid = null;
-  let appliedCols = 0;
+  // Scoped per-column custom layout provider (leaves global SBIconLocationFolder at stock 3x3!)
+  let cachedCustomProvider = null;
+  let cachedCustomProviderCols = 0;
+
+  // Fallback-only global grid backup (only used if SBHCustomIconListLayoutProvider cannot be constructed)
+  let fallbackGlobalCfg = null;
+  let fallbackStockGrid = null;
+  let fallbackGlobalActive = false;
 
   // ---------------- utility helpers ----------------
 
@@ -74,11 +87,6 @@
 
   function responds(obj, sel) {
     return !!(obj && tryCall(() => obj.respondsToSelector_(sel), false));
-  }
-
-  function className(obj) {
-    if (!obj) return "";
-    return tryCall(() => String(obj.class()), "");
   }
 
   function toArr(x) {
@@ -131,10 +139,13 @@
   function getMaterial() {
     const v = pref("material");
     if (typeof v !== "string" || !v.length) return "液态玻璃";
-    // Migrate legacy v1.0.0–1.0.2 values seamlessly
     if (v === "自动") return "液态玻璃";
     if (v === "轻薄") return "通透玻璃";
     return v;
+  }
+
+  function isGlassMaterial(material) {
+    return (material === "液态玻璃" || material === "通透玻璃" || material === "磨砂玻璃") && !!C.UIGlassEffect;
   }
 
   function getLabelColorPref() {
@@ -180,7 +191,6 @@
     if (C.SBFloatyFolderView && responds(C.SBFloatyFolderView, "defaultCornerRadius")) {
       const stockR = tryCall(() => Number(C.SBFloatyFolderView.defaultCornerRadius()), 0);
       if (Number.isFinite(stockR) && stockR >= 20.0 && stockR <= 48.0) {
-        // Harmonize with Home Screen widgets (~28-30pt) and keep room for column-0 pointer arrow
         r = Math.max(26.0, Math.min(32.0, stockR));
       }
     }
@@ -246,62 +256,144 @@
     });
   }
 
-  // ---------------- folder grid configuration ----------------
+  // ---------------- scoped open-folder grid provider (preserves stock 3x3 closed folder icons!) ----------------
 
-  function applyFolderGridLayout(enable) {
+  function getCustomFolderLayoutProvider(wantCols) {
+    if (cachedCustomProvider && cachedCustomProviderCols === wantCols) {
+      return cachedCustomProvider;
+    }
+    const provider = tryCall(() => {
+      if (!C.SBIconListFlowLayout || !C.SBHCustomIconListLayoutProvider || !C.NSDictionary) return null;
+      const rfv = getRootFolderView();
+      if (!rfv || !responds(rfv, "listLayoutProvider")) return null;
+      const baseProvider = rfv.listLayoutProvider();
+      if (!baseProvider) return null;
+      const baseLayout = baseProvider.layoutForIconLocation_("SBIconLocationFolder");
+      if (!baseLayout || !responds(baseLayout, "layoutConfiguration")) return null;
+      const baseCfg = baseLayout.layoutConfiguration();
+      if (!baseCfg || !responds(baseCfg, "copy")) return null;
+
+      // Clone configuration so global SBIconLocationFolder stays 100% untouched stock 3x3
+      const cfg = baseCfg.copy();
+      if (!cfg) return null;
+      const stockRows = baseCfg.numberOfPortraitRows() || 3;
+      cfg.setNumberOfPortraitColumns_(wantCols);
+      cfg.setNumberOfPortraitRows_(GRID_ROWS);
+      cfg.setNumberOfLandscapeColumns_(Math.max(wantCols, 4));
+      cfg.setNumberOfLandscapeRows_(Math.max(stockRows, 3));
+      cfg.setPortraitLayoutInsets_([TOP_INSET, SIDE_INSET, BOTTOM_INSET, SIDE_INSET]);
+      cfg.setLandscapeLayoutInsets_([TOP_INSET, SIDE_INSET, BOTTOM_INSET, SIDE_INSET]);
+
+      const flowAlloc = C.SBIconListFlowLayout.alloc();
+      if (!responds(flowAlloc, "initWithLayoutConfiguration:")) return null;
+      const customLayout = flowAlloc.initWithLayoutConfiguration_(cfg);
+      if (!customLayout) return null;
+
+      const dict = C.NSDictionary.dictionaryWithObject_forKey_(customLayout, "SBIconLocationFolder");
+      const provAlloc = C.SBHCustomIconListLayoutProvider.alloc();
+      let customProv = null;
+      if (responds(provAlloc, "initWithListLayouts:defaultLayout:")) {
+        customProv = provAlloc.initWithListLayouts_defaultLayout_(dict, customLayout);
+      } else if (responds(provAlloc, "initWithListLayouts:")) {
+        customProv = provAlloc.initWithListLayouts_(dict);
+      }
+      return customProv;
+    }, null);
+
+    if (!loggedProviderStatus) {
+      loggedProviderStatus = true;
+      log("scoped folder layout provider:", provider ? ("OK (" + wantCols + "x" + GRID_ROWS + ", closed icons stay 3x3)") : "fallback");
+    }
+
+    if (provider) {
+      cachedCustomProvider = provider;
+      cachedCustomProviderCols = wantCols;
+    }
+    return provider;
+  }
+
+  function applyFallbackGlobalGrid(enable) {
     tryCall(() => {
       const rfv = getRootFolderView();
       if (!rfv || !responds(rfv, "listLayoutProvider")) return;
-      const provider = rfv.listLayoutProvider();
-      if (!provider) return;
-      const layout = provider.layoutForIconLocation_("SBIconLocationFolder");
+      const baseProvider = rfv.listLayoutProvider();
+      if (!baseProvider) return;
+      const layout = baseProvider.layoutForIconLocation_("SBIconLocationFolder");
       if (!layout || !responds(layout, "layoutConfiguration")) return;
       const cfg = layout.layoutConfiguration();
       if (!cfg) return;
 
-      if (!stockGrid || !sameObj(configuredGridCfg, cfg)) {
-        const sCols = cfg.numberOfPortraitColumns() || 3;
-        const sRows = cfg.numberOfPortraitRows() || 3;
-        const sLCols = cfg.numberOfLandscapeColumns() || sCols;
-        const sLRows = cfg.numberOfLandscapeRows() || sRows;
-        stockGrid = {
-          pCols: sCols,
-          pRows: sRows,
-          lCols: sLCols,
-          lRows: sLRows,
+      if (!fallbackStockGrid || !sameObj(fallbackGlobalCfg, cfg)) {
+        fallbackStockGrid = {
+          pCols: cfg.numberOfPortraitColumns() || 3,
+          pRows: cfg.numberOfPortraitRows() || 3,
+          lCols: cfg.numberOfLandscapeColumns() || 3,
+          lRows: cfg.numberOfLandscapeRows() || 3,
           pInsets: cfg.portraitLayoutInsets(),
           lInsets: cfg.landscapeLayoutInsets()
         };
-        configuredGridCfg = cfg;
-        whenGone(cfg, "setNumberOfPortraitColumns:", sCols);
-        whenGone(cfg, "setNumberOfPortraitRows:", sRows);
-        whenGone(cfg, "setNumberOfLandscapeColumns:", sLCols);
-        whenGone(cfg, "setNumberOfLandscapeRows:", sLRows);
+        fallbackGlobalCfg = cfg;
+        whenGone(cfg, "setNumberOfPortraitColumns:", fallbackStockGrid.pCols);
+        whenGone(cfg, "setNumberOfPortraitRows:", fallbackStockGrid.pRows);
+        whenGone(cfg, "setNumberOfLandscapeColumns:", fallbackStockGrid.lCols);
+        whenGone(cfg, "setNumberOfLandscapeRows:", fallbackStockGrid.lRows);
       }
 
       if (!enable) {
-        cfg.setNumberOfPortraitColumns_(stockGrid.pCols);
-        cfg.setNumberOfPortraitRows_(stockGrid.pRows);
-        cfg.setNumberOfLandscapeColumns_(stockGrid.lCols);
-        cfg.setNumberOfLandscapeRows_(stockGrid.lRows);
-        if (stockGrid.pInsets) cfg.setPortraitLayoutInsets_(stockGrid.pInsets);
-        if (stockGrid.lInsets) cfg.setLandscapeLayoutInsets_(stockGrid.lInsets);
-        appliedCols = 0;
+        if (!fallbackGlobalActive) return;
+        cfg.setNumberOfPortraitColumns_(fallbackStockGrid.pCols);
+        cfg.setNumberOfPortraitRows_(fallbackStockGrid.pRows);
+        cfg.setNumberOfLandscapeColumns_(fallbackStockGrid.lCols);
+        cfg.setNumberOfLandscapeRows_(fallbackStockGrid.lRows);
+        if (fallbackStockGrid.pInsets) cfg.setPortraitLayoutInsets_(fallbackStockGrid.pInsets);
+        if (fallbackStockGrid.lInsets) cfg.setLandscapeLayoutInsets_(fallbackStockGrid.lInsets);
+        fallbackGlobalActive = false;
         return;
       }
 
       const wantCols = getColumns();
-      if (appliedCols === wantCols) return;
-
       cfg.setNumberOfPortraitColumns_(wantCols);
       cfg.setNumberOfPortraitRows_(GRID_ROWS);
       cfg.setNumberOfLandscapeColumns_(Math.max(wantCols, 4));
-      cfg.setNumberOfLandscapeRows_(Math.max(stockGrid.pRows, 3));
+      cfg.setNumberOfLandscapeRows_(Math.max(fallbackStockGrid.pRows, 3));
       cfg.setPortraitLayoutInsets_([TOP_INSET, SIDE_INSET, BOTTOM_INSET, SIDE_INSET]);
       cfg.setLandscapeLayoutInsets_([TOP_INSET, SIDE_INSET, BOTTOM_INSET, SIDE_INSET]);
-      appliedCols = wantCols;
-      log("folder grid updated:", wantCols, "cols x", GRID_ROWS, "rows");
+      fallbackGlobalActive = true;
     });
+  }
+
+  function applyScopedLayoutToFolderView(fv, st) {
+    if (!fv) return;
+    const wantCols = getColumns();
+    if (st && st.appliedCols === wantCols) return;
+
+    const customProv = getCustomFolderLayoutProvider(wantCols);
+    if (customProv) {
+      tryCall(() => {
+        if (responds(fv, "setListLayoutProvider:animated:")) {
+          fv.setListLayoutProvider_animated_(customProv, false);
+        } else if (responds(fv, "setListLayoutProvider:")) {
+          fv.setListLayoutProvider_(customProv);
+        }
+        const lists = toArr(responds(fv, "iconListViews") ? fv.iconListViews() : null);
+        for (let i = 0; i < lists.length; i++) {
+          const lv = lists[i];
+          if (responds(lv, "setLayoutProvider:")) lv.setLayoutProvider_(customProv);
+        }
+      });
+      if (st) {
+        st.appliedCols = wantCols;
+        st.laidOutOnce = false;
+      }
+      return;
+    }
+
+    // Fallback only if custom provider was unavailable on an older OS
+    applyFallbackGlobalGrid(true);
+    if (st) {
+      st.appliedCols = wantCols;
+      st.laidOutOnce = false;
+    }
   }
 
   // ---------------- Native iOS 27 Liquid Glass & material helpers ----------------
@@ -329,6 +421,15 @@
     return tryCall(() => C.UIGlassEffect.alloc().init(), null);
   }
 
+  function makeGlassContainerEffect() {
+    if (!C.UIGlassContainerEffect) return null;
+    return tryCall(() => {
+      const eff = C.UIGlassContainerEffect.alloc().init();
+      if (eff && responds(eff, "setSpacing:")) eff.setSpacing_(12.0);
+      return eff;
+    }, null);
+  }
+
   function makeVisualEffect(material) {
     if (material === "液态玻璃" || material === "通透玻璃") {
       // UIGlassEffectStyleClear (1): crystal-clear refractive Liquid Glass matching iOS 27 widgets/folders
@@ -347,102 +448,6 @@
     return C.UIBlurEffect.effectWithStyle_(blurStyle);
   }
 
-  function viewHasRenderedMaterial(v, depth) {
-    if (!v || depth > 3) return false;
-    const hidden = tryCall(() => !!v.isHidden(), true);
-    const alpha = tryCall(() => Number(v.alpha()), 0.0);
-    if (hidden || alpha < 0.05) return false;
-
-    if (responds(v, "sbh_hasGlass") && tryCall(() => !!v.sbh_hasGlass(), false)) return true;
-
-    const cn = className(v);
-    if (
-      cn.indexOf("VisualEffect") !== -1 ||
-      cn.indexOf("MaterialView") !== -1 ||
-      (depth > 0 && (cn.indexOf("Glass") !== -1 || cn.indexOf("Backdrop") !== -1))
-    ) {
-      return true;
-    }
-
-    const subs = toArr(tryCall(() => v.subviews(), null));
-    for (let i = 0; i < subs.length && i < 12; i++) {
-      if (viewHasRenderedMaterial(subs[i], depth + 1)) return true;
-    }
-    return false;
-  }
-
-  function prepareNativeFolderGlass(fv, scrollView) {
-    let candidate = null;
-    let innerBg = null;
-    let source = "none";
-
-    // Ensure SpringBoard's native folder background alpha is active
-    if (responds(fv, "setBackgroundAlpha:")) tryCall(() => fv.setBackgroundAlpha_(1.0));
-
-    // 1. Prefer SBFloatyFolderView's live _scrollClipView (SBFloatyFolderBackgroundClipView)
-    const clip = tryCall(() => fv.valueForKey_("_scrollClipView"), null);
-    if (clip) {
-      // Detach scrollView first if it is still inside clip so clip only holds its background
-      if (scrollView && sameObj(tryCall(() => scrollView.superview(), null), clip)) {
-        tryCall(() => scrollView.removeFromSuperview());
-      }
-      tryCall(() => {
-        clip.setHidden_(false);
-        clip.setAlpha_(1.0);
-        clip.setTransform_([1, 0, 0, 1, 0, 0]);
-        clip.setFrame_([0, 0, 360, 220]);
-        if (responds(clip, "backgroundView")) {
-          const bg = clip.backgroundView();
-          if (bg) {
-            innerBg = bg;
-            bg.setHidden_(false);
-            bg.setAlpha_(1.0);
-            bg.setAutoresizingMask_(18);
-            bg.setFrame_([0, 0, 360, 220]);
-            bg.setNeedsLayout();
-            bg.layoutIfNeeded();
-          }
-        }
-        clip.setNeedsLayout();
-        clip.layoutIfNeeded();
-      });
-      if (viewHasRenderedMaterial(clip, 0)) {
-        candidate = clip;
-        source = "scrollClipView";
-      } else {
-        // Hide unused stock clip so it never leaks behind our card
-        tryCall(() => { clip.setHidden_(true); clip.setAlpha_(0.0); });
-      }
-    }
-
-    // 2. Fallback: ask SBFloatyFolderView to vend a fresh native page background view
-    if (!candidate && responds(fv, "_newPageBackgroundView")) {
-      const pageBg = tryCall(() => fv._newPageBackgroundView(), null);
-      if (pageBg) {
-        tryCall(() => {
-          pageBg.setHidden_(false);
-          pageBg.setAlpha_(1.0);
-          pageBg.setFrame_([0, 0, 360, 220]);
-          pageBg.setNeedsLayout();
-          pageBg.layoutIfNeeded();
-        });
-        if (viewHasRenderedMaterial(pageBg, 0)) {
-          candidate = pageBg;
-          innerBg = null;
-          source = "newPageBackgroundView";
-        }
-      }
-    }
-
-    if (!loggedNativeProbe) {
-      loggedNativeProbe = true;
-      const clipSubs = clip ? toArr(tryCall(() => clip.subviews(), null)).map(s => className(s)).join(",") : "nil";
-      log("native glass:", source, "clip=" + className(clip), "inner=" + className(innerBg), "subs=[" + clipSubs + "]", "R=" + getCornerRadius());
-    }
-
-    return { view: candidate, innerBg: innerBg, source: source };
-  }
-
   function isLightTitle(labelPref, material) {
     if (labelPref === "白色") return true;
     if (labelPref === "黑色") return false;
@@ -458,35 +463,49 @@
     return C.UIColor.colorWithWhite_alpha_(1.0, 0.22);
   }
 
-  function updateArrowLayout(st, panelW, panelH, arrowCenterX, flipped) {
-    if (!st.arrowClipView || !st.arrowGlassView) return;
+  function computeArrowX(st, panelW) {
+    const cornerR = getCornerRadius();
+    const minAX = cornerR + 12.0;
+    const maxAX = panelW - cornerR - 12.0;
+    const rawX = (st.originIconRect[0] + st.originIconRect[2] * 0.5) - st.openFrame[0];
+    return maxAX > minAX ? Math.max(minAX, Math.min(maxAX, rawX)) : panelW * 0.5;
+  }
+
+  function updateArrowLayout(st, panelW, panelH, bodyTop, bodyH, flipped) {
+    const ax = computeArrowX(st, panelW);
+    st.arrowX = ax;
+
+    if (st.useGlassContainer) {
+      if (st.arrowClipView) st.arrowClipView.setHidden_(true);
+      if (st.arrowGlassView) {
+        st.arrowGlassView.setHidden_(!st.showArrow);
+        if (st.showArrow) {
+          // Overlaps backdropView inside UIGlassContainerEffect so GPU metaball merges them with ZERO seam!
+          const openCY = flipped ? (bodyH - 2.5) : (bodyTop + 2.5);
+          const collapsedH = Math.min(bodyH, 44.0);
+          const collapsedY = flipped ? (bodyH - collapsedH) : bodyTop;
+          const closedCY = flipped ? (collapsedY + collapsedH - 10.0) : (collapsedY + 10.0);
+          st.arrowGlassView.setCenter_([ax, st.isOpen ? openCY : closedCY]);
+        }
+      }
+      return;
+    }
+
+    // Classic UIBlurEffect fallback (clipped cleanly at card edge)
+    if (st.arrowGlassView) st.arrowGlassView.setHidden_(true);
+    if (!st.arrowClipView || !st.arrowBlurView) return;
     if (!st.showArrow || panelW < 60.0 || panelH < 40.0) {
       st.arrowClipView.setHidden_(true);
       return;
     }
     st.arrowClipView.setHidden_(false);
-    if (Math.abs(st.lastPanelW - panelW) < 0.5 &&
-        Math.abs(st.lastPanelH - panelH) < 0.5 &&
-        Math.abs(st.lastArrowX - arrowCenterX) < 0.5 &&
-        st.lastFlipped === flipped) {
-      return;
-    }
-    const cornerR = getCornerRadius();
-    const minAX = cornerR + 11.0;
-    const maxAX = panelW - cornerR - 11.0;
-    const ax = maxAX > minAX ? Math.max(minAX, Math.min(maxAX, arrowCenterX)) : panelW * 0.5;
-
     if (!flipped) {
       st.arrowClipView.setFrame_([0.0, 0.0, panelW, ARROW_H_ON]);
-      st.arrowGlassView.setCenter_([ax, ARROW_H_ON + 0.5]);
+      st.arrowBlurView.setCenter_([ax, ARROW_H_ON + 0.5]);
     } else {
       st.arrowClipView.setFrame_([0.0, panelH - ARROW_H_ON, panelW, ARROW_H_ON]);
-      st.arrowGlassView.setCenter_([ax, -0.5]);
+      st.arrowBlurView.setCenter_([ax, -0.5]);
     }
-    st.lastPanelW = panelW;
-    st.lastPanelH = panelH;
-    st.lastArrowX = arrowCenterX;
-    st.lastFlipped = flipped;
   }
 
   // ---------------- state management & fast backdrop suppression ----------------
@@ -508,18 +527,19 @@
       isOpen: false,
       isClosing: false,
       isInDock: false,
+      isEditingTitle: false,
       viewsSetup: false,
-      showArrow: false,
-      useNativeBackdrop: false,
+      showArrow: true,
+      useGlassContainer: false,
+      appliedCols: 0,
       magnificationFraction: 0.0,
       originIconRect: [device.width * 0.5 - 30, 200, 60, 60],
       wantedFrame: [0, 0, 0, 0],
       openFrame: [0, 0, 0, 0],
       yShift: 0.0,
-      lastPanelW: 0,
-      lastPanelH: 0,
-      lastArrowX: -999,
-      lastFlipped: false,
+      arrowH: ARROW_H_ON,
+      arrowX: 60.0,
+      titleH: TITLE_H_NORMAL,
       laidOutOnce: false,
       outerFC: null,
       folderController: null,
@@ -528,12 +548,11 @@
       dismissView: null,
       tapRecognizer: null,
       containerView: null,
-      nativeBackdropView: null,
-      nativeBgInner: null,
-      effectBackdropView: null,
+      glassContainer: null,
       backdropView: null,
-      arrowClipView: null,
       arrowGlassView: null,
+      arrowClipView: null,
+      arrowBlurView: null,
       titleLabel: null,
       titleField: null,
       scrollView: null,
@@ -574,10 +593,10 @@
     st.hiddenBackdrops = [];
   }
 
-  // Fast O(1) stock chrome suppression — preserves _scrollClipView if we adopted it as native glass
+  // Fast O(1) stock chrome suppression — zero full-window scans!
   function hideStockChromeFast(fv, st) {
     const clip = tryCall(() => fv.valueForKey_("_scrollClipView"), null);
-    if (clip && (!st || !sameObj(clip, st.nativeBackdropView))) {
+    if (clip) {
       clip.setHidden_(true);
       clip.setAlpha_(0.0);
     }
@@ -588,7 +607,6 @@
       scaling.setAlpha_(0.0);
     }
 
-    // Inner & outer SBFolderContainerView.backgroundView (at most 2 hops)
     let cur = tryCall(() => fv.superview(), null);
     for (let i = 0; i < 2 && cur; i++) {
       if (responds(cur, "backgroundView")) {
@@ -598,23 +616,16 @@
       cur = tryCall(() => cur.superview(), null);
     }
 
-    // Cached SBHomeScreenBackdropView (captured once at startup)
     for (let i = 0; i < cachedHomeBackdrops.length; i++) {
       suppressBackdropView(cachedHomeBackdrops[i], st);
-    }
-  }
-
-  function setBackdropFrame(st, frame) {
-    if (!st || !st.backdropView) return;
-    st.backdropView.setFrame_(frame);
-    if (st.useNativeBackdrop && st.nativeBgInner && !sameObj(st.nativeBgInner, st.backdropView)) {
-      tryCall(() => st.nativeBgInner.setFrame_([0.0, 0.0, frame[2], frame[3]]));
     }
   }
 
   function setupFolderViews(fv, st) {
     if (st.viewsSetup) return;
     st.viewsSetup = true;
+
+    applyScopedLayoutToFolderView(fv, st);
 
     const bounds = fv.bounds();
     const bw = (bounds && bounds[2] > 1) ? bounds[2] : device.width;
@@ -630,46 +641,53 @@
     st.dismissView = dismissView;
     fv.addSubview_(dismissView);
 
-    // Outer container holds active backdrop (rounded continuous squircle) + optional notch + content
+    // Outer container holds fused Liquid Glass container + title + icons + page control
     const containerView = C.UIView.alloc().initWithFrame_([0, 0, 0, 0]);
     containerView.setClipsToBounds_(false);
     containerView.setBackgroundColor_(C.UIColor.clearColor());
     st.containerView = containerView;
 
-    const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
+    // UIGlassContainerEffect view merges backdropView + arrowGlassView into ONE seamless Liquid Glass shape
+    const glassContainerEff = makeGlassContainerEffect();
+    const glassContainer = C.UIVisualEffectView.alloc().initWithEffect_(isGlassMaterial(material) ? glassContainerEff : null);
+    glassContainer.setClipsToBounds_(false);
+    glassContainer.setUserInteractionEnabled_(false);
+    containerView.addSubview_(glassContainer);
+    st.glassContainer = glassContainer;
 
-    // 1. Adopt SpringBoard's native iOS 27 Liquid Glass folder view if available
-    const nativeGlass = prepareNativeFolderGlass(fv, scrollView);
-    if (nativeGlass.view) {
-      applyRoundedCorners(nativeGlass.view, cornerR);
-      if (nativeGlass.innerBg) applyRoundedCorners(nativeGlass.innerBg, cornerR);
-      nativeGlass.view.setUserInteractionEnabled_(false);
-      st.nativeBackdropView = nativeGlass.view;
-      st.nativeBgInner = nativeGlass.innerBg;
-      containerView.addSubview_(nativeGlass.view);
-    }
+    const glassHost = responds(glassContainer, "contentView") ? glassContainer.contentView() : glassContainer;
+    if (glassHost) glassHost.setClipsToBounds_(false);
 
-    // 2. Also keep a native continuous-squircle UIVisualEffectView for Clear/Frosted/Light/Dark modes
-    const effectBackdrop = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
-    applyRoundedCorners(effectBackdrop, cornerR);
-    effectBackdrop.setUserInteractionEnabled_(false);
-    st.effectBackdropView = effectBackdrop;
-    containerView.addSubview_(effectBackdrop);
+    // Main continuous-squircle Liquid Glass / Blur card
+    const backdropView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
+    applyRoundedCorners(backdropView, cornerR);
+    backdropView.setUserInteractionEnabled_(false);
+    glassHost.addSubview_(backdropView);
+    st.backdropView = backdropView;
 
-    // Native Liquid Glass directional pointer (rotated rounded-square UIVisualEffectView clipped cleanly at card edge)
+    // Fused Liquid Glass arrow (direct sibling inside glassContainer.contentView so SDF metaball fuses seamlessly)
+    const arrowGlassView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
+    arrowGlassView.setBounds_([0.0, 0.0, ARROW_BOX_GLASS, ARROW_BOX_GLASS]);
+    applyRoundedCorners(arrowGlassView, 5.5);
+    arrowGlassView.setTransform_(ARROW_ROT);
+    arrowGlassView.setUserInteractionEnabled_(false);
+    glassHost.addSubview_(arrowGlassView);
+    st.arrowGlassView = arrowGlassView;
+
+    // Classic UIBlurEffect arrow (clipped cleanly at card edge when Light/Dark blur is chosen)
     const arrowClipView = C.UIView.alloc().initWithFrame_([0, 0, 0, ARROW_H_ON]);
     arrowClipView.setClipsToBounds_(true);
     arrowClipView.setBackgroundColor_(C.UIColor.clearColor());
     arrowClipView.setUserInteractionEnabled_(false);
-    const arrowGlassView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
-    arrowGlassView.setBounds_([0.0, 0.0, ARROW_BOX, ARROW_BOX]);
-    applyRoundedCorners(arrowGlassView, 3.5);
-    arrowGlassView.setTransform_(ARROW_ROT);
-    arrowGlassView.setUserInteractionEnabled_(false);
-    arrowClipView.addSubview_(arrowGlassView);
+    const arrowBlurView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
+    arrowBlurView.setBounds_([0.0, 0.0, ARROW_BOX_BLUR, ARROW_BOX_BLUR]);
+    applyRoundedCorners(arrowBlurView, 3.5);
+    arrowBlurView.setTransform_(ARROW_ROT);
+    arrowBlurView.setUserInteractionEnabled_(false);
+    arrowClipView.addSubview_(arrowBlurView);
     containerView.addSubview_(arrowClipView);
     st.arrowClipView = arrowClipView;
-    st.arrowGlassView = arrowGlassView;
+    st.arrowBlurView = arrowBlurView;
 
     // Clean left-aligned folder title label
     const titleFont = C.UIFont.systemFontOfSize_weight_(19.0, 0.25);
@@ -678,27 +696,15 @@
     titleLabel.setText_(folderName);
     titleLabel.setFont_(titleFont);
     titleLabel.setTextAlignment_(0);
+    titleLabel.setUserInteractionEnabled_(false);
     containerView.addSubview_(titleLabel);
     st.titleLabel = titleLabel;
 
-    // Native SBFolderTitleTextField kept hidden until wiggle-mode rename
-    const titleField = responds(fv, "_titleTextField")
-      ? tryCall(() => fv._titleTextField(), null)
-      : tryCall(() => fv.valueForKey_("_titleTextField"), null);
-    if (titleField) {
-      titleField.setHidden_(true);
-      titleField.setAlpha_(0.0);
-      titleField.setFont_(titleFont);
-      titleField.setTextAlignment_(0);
-      containerView.addSubview_(titleField);
-      st.titleField = titleField;
-    }
-
+    const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
     if (scrollView) {
       scrollView.setClipsToBounds_(true);
       scrollView.setShowsHorizontalScrollIndicator_(false);
       scrollView.setTransform_([1, 0, 0, 1, 0, 0]);
-      // Round bottom corners of scrollView so horizontal page swipes hug the glass squircle cleanly
       const sLayer = scrollView.layer();
       if (sLayer && responds(sLayer, "setMaskedCorners:")) {
         sLayer.setCornerRadius_(cornerR);
@@ -713,6 +719,19 @@
     if (pageControl) {
       containerView.addSubview_(pageControl);
       st.pageControl = pageControl;
+    }
+
+    // Native SBFolderTitleTextField added LAST (topmost z-order) so taps in edit mode always reach it cleanly
+    const titleField = responds(fv, "_titleTextField")
+      ? tryCall(() => fv._titleTextField(), null)
+      : tryCall(() => fv.valueForKey_("_titleTextField"), null);
+    if (titleField) {
+      titleField.setHidden_(true);
+      titleField.setAlpha_(0.0);
+      titleField.setFont_(titleFont);
+      titleField.setTextAlignment_(0);
+      containerView.addSubview_(titleField);
+      st.titleField = titleField;
     }
 
     applyLiveStyleToState(st);
@@ -738,42 +757,49 @@
     const labelPref = getLabelColorPref();
     const lightText = isLightTitle(labelPref, material);
     const titleColor = makeTitleColor(labelPref, material);
-    const useNative = (material === "液态玻璃") && !!st.nativeBackdropView;
-    st.useNativeBackdrop = useNative;
-    st.showArrow = getShowArrow();
+    const glass = isGlassMaterial(material);
+    const hasGlassContainer = glass && !!C.UIGlassContainerEffect;
 
-    if (st.nativeBackdropView) {
-      st.nativeBackdropView.setHidden_(!useNative);
-      if (useNative) st.nativeBackdropView.setAlpha_(st.isOpen ? 1.0 : 0.0);
+    st.showArrow = getShowArrow();
+    st.useGlassContainer = hasGlassContainer;
+    if (!loggedGlassStatus) {
+      loggedGlassStatus = true;
+      log("glass container:", hasGlassContainer, "material=" + material, "arrow=" + st.showArrow);
     }
-    if (st.effectBackdropView) {
-      st.effectBackdropView.setHidden_(useNative);
-      if (!useNative) {
-        st.effectBackdropView.setEffect_(makeVisualEffect(material));
-        const bLayer = st.effectBackdropView.layer();
-        if (material === "液态玻璃" || material === "通透玻璃" || material === "磨砂玻璃") {
-          // Liquid Glass renders its own specular rim natively
-          bLayer.setBorderWidth_(0.0);
-        } else {
-          bLayer.setBorderWidth_(0.5);
-          bLayer.setBorderColor_(makeBorderColor(material).CGColor());
-        }
-        st.effectBackdropView.setAlpha_(st.isOpen ? 1.0 : 0.0);
+
+    if (st.glassContainer) {
+      st.glassContainer.setEffect_(hasGlassContainer ? makeGlassContainerEffect() : null);
+    }
+
+    const eff = makeVisualEffect(material);
+    if (st.backdropView) {
+      st.backdropView.setEffect_(eff);
+      const bLayer = st.backdropView.layer();
+      if (glass) {
+        bLayer.setBorderWidth_(0.0);
+      } else {
+        bLayer.setBorderWidth_(0.5);
+        bLayer.setBorderColor_(makeBorderColor(material).CGColor());
       }
     }
-    st.backdropView = useNative ? st.nativeBackdropView : st.effectBackdropView;
-
-    if (st.arrowClipView && st.arrowGlassView) {
-      st.arrowGlassView.setEffect_(makeVisualEffect(material));
-      const aLayer = st.arrowGlassView.layer();
-      if (material === "液态玻璃" || material === "通透玻璃" || material === "磨砂玻璃") {
+    if (st.arrowGlassView) {
+      st.arrowGlassView.setEffect_(eff);
+      st.arrowGlassView.layer().setBorderWidth_(0.0);
+      st.arrowGlassView.setHidden_(!(hasGlassContainer && st.showArrow));
+      st.arrowGlassView.setAlpha_(st.isOpen && hasGlassContainer && st.showArrow ? 1.0 : 0.0);
+    }
+    if (st.arrowClipView && st.arrowBlurView) {
+      st.arrowBlurView.setEffect_(eff);
+      const aLayer = st.arrowBlurView.layer();
+      if (glass) {
         aLayer.setBorderWidth_(0.0);
       } else {
         aLayer.setBorderWidth_(0.5);
         aLayer.setBorderColor_(makeBorderColor(material).CGColor());
       }
-      st.arrowClipView.setHidden_(!st.showArrow);
-      st.arrowClipView.setAlpha_(st.isOpen && st.showArrow ? 1.0 : 0.0);
+      const showBlurArrow = !hasGlassContainer && st.showArrow;
+      st.arrowClipView.setHidden_(!showBlurArrow);
+      st.arrowClipView.setAlpha_(st.isOpen && showBlurArrow ? 1.0 : 0.0);
     }
     if (st.titleLabel) {
       st.titleLabel.setTextColor_(titleColor);
@@ -799,31 +825,34 @@
     const lists = toArr(responds(fv, "iconListViews") ? fv.iconListViews() : null);
     const editing = !!(responds(fv, "isEditing") && fv.isEditing());
     let maxRows = 1;
-    if (editing) {
-      maxRows = GRID_ROWS;
-    } else {
-      for (let i = 0; i < lists.length; i++) {
-        const lv = lists[i];
-        let cnt = 0;
-        const model = responds(lv, "model") ? lv.model() : null;
-        if (model && responds(model, "numberOfIcons")) cnt = model.numberOfIcons();
-        else if (responds(lv, "visibleIcons")) cnt = toArr(lv.visibleIcons()).length;
-        let r = cnt > 0 ? Math.ceil(cnt / cols) : 1;
-        if (r > GRID_ROWS) r = GRID_ROWS;
-        if (r > maxRows) maxRows = r;
-      }
+    let maxCount = 0;
+    for (let i = 0; i < lists.length; i++) {
+      const lv = lists[i];
+      let cnt = 0;
+      const model = responds(lv, "model") ? lv.model() : null;
+      if (model && responds(model, "numberOfIcons")) cnt = model.numberOfIcons();
+      else if (responds(lv, "visibleIcons")) cnt = toArr(lv.visibleIcons()).length;
+      if (cnt > maxCount) maxCount = cnt;
+      let r = cnt > 0 ? Math.ceil(cnt / cols) : 1;
+      if (r > GRID_ROWS) r = GRID_ROWS;
+      if (r > maxRows) maxRows = r;
+    }
+    // In edit mode, keep folder compact instead of blowing up to 4 empty rows:
+    // add 1 extra drop row only when all slots in the current rows are full.
+    if (editing && maxCount >= maxRows * cols && maxRows < GRID_ROWS) {
+      maxRows += 1;
     }
 
     const showArrow = getShowArrow();
     const arrowH = showArrow ? ARROW_H_ON : 0.0;
+    const titleH = editing ? TITLE_H_EDIT : TITLE_H_NORMAL;
     const showDots = lists.length > 1;
-    // 16pt horizontal margin + 14pt SIDE_INSET = 30pt icon edge (aligns pixel-for-pixel with Home Screen icons)
-    const hMargin = bw > 500.0 ? 40.0 : 16.0;
+    // 14pt horizontal margin + 16pt SIDE_INSET = 30pt icon edge (aligns pixel-for-pixel with Home Screen icons)
+    const hMargin = bw > 500.0 ? 40.0 : 14.0;
     const panelW = bw - hMargin * 2.0;
     const dotsH = showDots ? DOTS_H : 0.0;
-    // Generous unclipped height below bottom row labels so _UILegibilityView shadow fades completely to 0
     const scrollVisibleH = TOP_INSET + maxRows * ROW_STRIDE + LABEL_TAIL_CLEARANCE;
-    let panelH = arrowH + TITLE_H + scrollVisibleH + dotsH;
+    let panelH = arrowH + titleH + scrollVisibleH + dotsH;
 
     const safe = tryCall(() => fv.safeAreaInsets(), [59, 0, 34, 0]) || [59, 0, 34, 0];
     const maxAllowedH = bh - safe[0] - safe[2] - 116.0;
@@ -837,7 +866,7 @@
       yPos = dockTop - panelH - 8.0;
       if (yPos < safe[0] + 8.0) yPos = safe[0] + 8.0;
     } else {
-      yPos = origR[1] + origR[3] + (showArrow ? 4.0 : 8.0);
+      yPos = origR[1] + origR[3] + (showArrow ? 3.0 : 8.0);
       if (yPos < safe[0] + 60.0) yPos = safe[0] + 60.0;
       const bottomLimit = bh - safe[2] - 16.0;
       if (yPos + panelH > bottomLimit) {
@@ -845,7 +874,7 @@
       }
     }
 
-    return { bw, bh, hMargin, panelW, panelH, arrowH, showArrow, yPos, yShift, lists, showDots, dotsH, editing };
+    return { bw, bh, hMargin, panelW, panelH, arrowH, titleH, showArrow, yPos, yShift, lists, showDots, dotsH, editing };
   }
 
   function layoutClassicFolder(fv, st) {
@@ -856,30 +885,40 @@
     st.yShift = m.yShift;
     st.openFrame = [m.hMargin, m.yPos + m.yShift, m.panelW, m.panelH];
     st.arrowH = m.arrowH;
+    st.titleH = m.titleH;
     st.showArrow = m.showArrow;
-    st.scrollH = Math.max(80.0, m.panelH - m.arrowH - TITLE_H - m.dotsH);
+    st.scrollH = Math.max(80.0, m.panelH - m.arrowH - m.titleH - m.dotsH);
     st.showDots = m.showDots;
     st.editing = m.editing;
 
     const bodyTop = st.isInDock ? 0.0 : m.arrowH;
     const bodyH = m.panelH - m.arrowH;
 
-    st.containerView.setFrame_(st.isOpen ? st.openFrame : st.wantedFrame);
+    // Keep card raised above the keyboard while the user is actively typing a new folder name
+    let targetContainerFrame = st.isOpen ? st.openFrame : st.wantedFrame;
+    if (st.isOpen && st.isEditingTitle && targetContainerFrame[1] > 220.0) {
+      targetContainerFrame = [targetContainerFrame[0], 196.0, targetContainerFrame[2], targetContainerFrame[3]];
+    }
+    st.containerView.setFrame_(targetContainerFrame);
     fv.bringSubviewToFront_(st.containerView);
 
-    const arrowX = (st.originIconRect[0] + st.originIconRect[2] * 0.5) - st.openFrame[0];
-    updateArrowLayout(st, m.panelW, m.panelH, arrowX, st.isInDock);
+    if (st.glassContainer) {
+      st.glassContainer.setFrame_([0.0, 0.0, m.panelW, m.panelH]);
+    }
+
+    updateArrowLayout(st, m.panelW, m.panelH, bodyTop, bodyH, st.isInDock);
 
     if (st.isOpen) {
-      setBackdropFrame(st, [0.0, bodyTop, m.panelW, bodyH]);
+      st.backdropView.setFrame_([0.0, bodyTop, m.panelW, bodyH]);
       st.backdropView.setAlpha_(1.0);
-      if (st.arrowClipView) st.arrowClipView.setAlpha_(st.showArrow ? 1.0 : 0.0);
+      if (st.useGlassContainer && st.arrowGlassView) st.arrowGlassView.setAlpha_(st.showArrow ? 1.0 : 0.0);
+      if (!st.useGlassContainer && st.arrowClipView) st.arrowClipView.setAlpha_(st.showArrow ? 1.0 : 0.0);
     } else {
-      // Smoothly rounded collapsed pill anchored at icon edge (never squishes corner curvature)
       const collapsedH = Math.min(bodyH, 44.0);
       const collapsedY = st.isInDock ? (bodyH - collapsedH) : bodyTop;
-      setBackdropFrame(st, [0.0, collapsedY, m.panelW, collapsedH]);
+      st.backdropView.setFrame_([0.0, collapsedY, m.panelW, collapsedH]);
       st.backdropView.setAlpha_(0.0);
+      if (st.arrowGlassView) st.arrowGlassView.setAlpha_(0.0);
       if (st.arrowClipView) st.arrowClipView.setAlpha_(0.0);
     }
 
@@ -887,18 +926,31 @@
     const contentShiftY = st.isOpen ? 0.0 : (st.isInDock ? 10.0 : -10.0);
 
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 13.0 + contentShiftY, m.panelW - 40.0, 24.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 12.0 + contentShiftY, m.panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(m.editing ? 0.0 : contentAlpha);
     }
     if (st.titleField) {
       st.titleField.setHidden_(!m.editing);
       st.titleField.setAlpha_(m.editing ? contentAlpha : 0.0);
-      st.titleField.setFrame_([14.0, bodyTop + 6.0, m.panelW - 28.0, 36.0]);
+      st.titleField.setUserInteractionEnabled_(m.editing);
+      st.titleField.setEnabled_(m.editing);
+      if (m.editing) {
+        if (responds(st.titleField, "setAllowsEditing:")) {
+          tryCall(() => st.titleField.setAllowsEditing_(true));
+        }
+        if (responds(st.titleField, "setShowsEditUI:animated:")) {
+          tryCall(() => st.titleField.setShowsEditUI_animated_(true, false));
+        }
+        st.containerView.bringSubviewToFront_(st.titleField);
+      } else if (responds(st.titleField, "setAllowsEditing:")) {
+        tryCall(() => st.titleField.setAllowsEditing_(false));
+      }
+      st.titleField.setFrame_([14.0, bodyTop + 8.0 + contentShiftY, m.panelW - 28.0, 38.0]);
     }
 
     const scrollView = st.scrollView;
     if (scrollView) {
-      const scrollTop = bodyTop + TITLE_H;
+      const scrollTop = bodyTop + m.titleH;
       const scrollH = st.scrollH;
       const sLayer = scrollView.layer();
       if (sLayer && responds(sLayer, "setMaskedCorners:")) {
@@ -941,20 +993,31 @@
     const panelW = st.openFrame[2];
     const panelH = st.openFrame[3];
     const arrowH = st.arrowH || 0.0;
+    const titleH = st.titleH || TITLE_H_NORMAL;
     const bodyTop = st.isInDock ? 0.0 : arrowH;
     const bodyH = panelH - arrowH;
     if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.openFrame);
     if (st.backdropView) {
-      setBackdropFrame(st, [0.0, bodyTop, panelW, bodyH]);
+      st.backdropView.setFrame_([0.0, bodyTop, panelW, bodyH]);
       st.backdropView.setAlpha_(1.0);
     }
-    if (st.arrowClipView && st.showArrow) st.arrowClipView.setAlpha_(1.0);
+    if (st.useGlassContainer && st.arrowGlassView && st.showArrow) {
+      const openCY = st.isInDock ? (bodyH - 2.5) : (bodyTop + 2.5);
+      st.arrowGlassView.setCenter_([st.arrowX, openCY]);
+      st.arrowGlassView.setAlpha_(1.0);
+    } else if (!st.useGlassContainer && st.arrowClipView && st.showArrow) {
+      st.arrowClipView.setAlpha_(1.0);
+    }
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 13.0, panelW - 40.0, 24.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 12.0, panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(st.editing ? 0.0 : 1.0);
     }
+    if (st.titleField) {
+      st.titleField.setFrame_([14.0, bodyTop + 8.0, panelW - 28.0, 38.0]);
+      st.titleField.setAlpha_(st.editing ? 1.0 : 0.0);
+    }
     if (st.scrollView) {
-      st.scrollView.setFrame_([0.0, bodyTop + TITLE_H, panelW, st.scrollH]);
+      st.scrollView.setFrame_([0.0, bodyTop + titleH, panelW, st.scrollH]);
       st.scrollView.setAlpha_(1.0);
     }
     if (st.pageControl && st.showDots) st.pageControl.setAlpha_(1.0);
@@ -966,6 +1029,7 @@
     const panelW = st.openFrame[2];
     const panelH = st.openFrame[3];
     const arrowH = st.arrowH || 0.0;
+    const titleH = st.titleH || TITLE_H_NORMAL;
     const bodyTop = st.isInDock ? 0.0 : arrowH;
     const bodyH = panelH - arrowH;
     const collapsedH = Math.min(bodyH, 44.0);
@@ -974,17 +1038,22 @@
 
     if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.wantedFrame);
     if (st.backdropView) {
-      setBackdropFrame(st, [0.0, collapsedY, panelW, collapsedH]);
+      st.backdropView.setFrame_([0.0, collapsedY, panelW, collapsedH]);
       st.backdropView.setAlpha_(0.0);
+    }
+    if (st.arrowGlassView) {
+      const closedCY = st.isInDock ? (collapsedY + collapsedH - 10.0) : (collapsedY + 10.0);
+      st.arrowGlassView.setCenter_([st.arrowX, closedCY]);
+      st.arrowGlassView.setAlpha_(0.0);
     }
     if (st.arrowClipView) st.arrowClipView.setAlpha_(0.0);
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 13.0 + shiftY, panelW - 40.0, 24.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 12.0 + shiftY, panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(0.0);
     }
     if (st.titleField) st.titleField.setAlpha_(0.0);
     if (st.scrollView) {
-      st.scrollView.setFrame_([0.0, bodyTop + TITLE_H + shiftY, panelW, st.scrollH]);
+      st.scrollView.setFrame_([0.0, bodyTop + titleH + shiftY, panelW, st.scrollH]);
       st.scrollView.setAlpha_(0.0);
     }
     if (st.pageControl) st.pageControl.setAlpha_(0.0);
@@ -1002,7 +1071,6 @@
     const rfv = st.rootFolderView;
     if (!rfv) return;
 
-    // Include 10pt visual breathing gap below the open glass card
     const H = st.wantedFrame[3] + 10.0;
     const shift = st.yShift;
     const dimIcons = getDimIcons();
@@ -1101,6 +1169,7 @@
   function cleanupFolderState(fv, st) {
     if (!st) return;
     restoreBackdrops(st);
+    if (fallbackGlobalActive) applyFallbackGlobalGrid(false);
     tryCall(() => {
       const sv = fv ? fv.superview() : null;
       if (sv) sv.setClipsToBounds_(true);
@@ -1119,6 +1188,7 @@
       st.savedViews = [];
       st.isClosing = false;
       st.isOpen = false;
+      st.isEditingTitle = false;
     });
     states.delete(st.tag);
     if (activeState === st) activeState = null;
@@ -1166,7 +1236,13 @@
     }
     activeState = st;
 
-    applyFolderGridLayout(true);
+    // Ensure SpringBoard considers the folder controller open (required for title renaming in edit mode!)
+    if (innerFC && responds(innerFC, "isOpen") && !tryCall(() => !!innerFC.isOpen(), true)) {
+      if (responds(innerFC, "setOpen:")) tryCall(() => innerFC.setOpen_(true));
+      else tryCall(() => innerFC.setValue_forKey_(true, "open"));
+    }
+
+    applyScopedLayoutToFolderView(fv, st);
     setupFolderViews(fv, st);
     attachDismissTap(st, innerFC);
 
@@ -1230,6 +1306,7 @@
     }
     st.isOpen = false;
     st.isClosing = true;
+    st.isEditingTitle = false;
     if (activeState === st) activeState = null;
 
     tryCall(() => fv.endEditing_(true));
@@ -1272,6 +1349,7 @@
 
     st.isOpen = false;
     st.isClosing = true;
+    st.isEditingTitle = false;
     if (activeState === st) activeState = null;
     tryCall(() => fv.endEditing_(true));
     if (animated) {
@@ -1292,7 +1370,7 @@
     return;
   }
 
-  // ---------------- install lean block-free hooks (16 total) ----------------
+  // ---------------- install lean block-free hooks (21 total, 0 block hooks) ----------------
 
   const setNoFade = always("SBFolderController", "_homescreenAndDockShouldFade", 0);
 
@@ -1340,6 +1418,13 @@
 
   hook("SBFolderController", "_closeFolder", (self, orig) => {
     if (activeState && activeState.isOpen && sameObj(self, activeState.folderController)) {
+      // If user is currently typing a folder name, tapping outside commits & dismisses the keyboard first
+      const tfFocused = activeState.isEditingTitle ||
+        (activeState.titleField && tryCall(() => !!activeState.titleField.isFirstResponder(), false));
+      if (tfFocused) {
+        tryCall(() => activeState.fv.endEditing_(true));
+        return;
+      }
       if (responds(activeState.fv, "isEditing") && activeState.fv.isEditing()) {
         const outer = activeState.outerFC;
         if (outer && responds(outer, "folderControllerShouldEndEditing:")) {
@@ -1420,8 +1505,15 @@
     orig();
     const st = stateFor(self);
     if (!st || !st.viewsSetup) return;
-    if (!editing && st.titleLabel) {
-      st.titleLabel.setText_(tryCall(() => self.folder().displayName(), "") || "");
+    if (editing && st.folderController) {
+      if (responds(st.folderController, "setOpen:")) tryCall(() => st.folderController.setOpen_(true));
+      else tryCall(() => st.folderController.setValue_forKey_(true, "open"));
+    }
+    if (!editing) {
+      st.isEditingTitle = false;
+      tryCall(() => self.endEditing_(true));
+      const name = tryCall(() => self.folder().displayName(), "") || "";
+      if (st.titleLabel) st.titleLabel.setText_(name);
     }
     const dur = animated ? 0.22 : 0.0;
     suppressLayout = true;
@@ -1432,10 +1524,57 @@
     }
   });
 
+  hook("SBFloatyFolderView", "textFieldShouldBeginEditing:", (self, orig, tf) => {
+    const st = stateFor(self);
+    if (st && st.viewsSetup && responds(self, "isEditing") && self.isEditing()) {
+      return true;
+    }
+    return orig();
+  });
+
+  hook("SBFloatyFolderView", "textFieldDidBeginEditing:", (self, orig, tf) => {
+    orig();
+    const st = stateFor(self);
+    if (!st || !st.viewsSetup) return;
+    st.isEditingTitle = true;
+    if (st.containerView && st.openFrame[1] > 220.0) {
+      const raised = [st.openFrame[0], 196.0, st.openFrame[2], st.openFrame[3]];
+      animate(0.24, 2, () => { st.containerView.setFrame_(raised); });
+    }
+  });
+
+  hook("SBFloatyFolderView", "textFieldDidEndEditing:", (self, orig, tf) => {
+    orig();
+    const st = stateFor(self);
+    if (!st || !st.viewsSetup) return;
+    st.isEditingTitle = false;
+    const edited = tf ? tryCall(() => String(tf.text() || ""), "") : "";
+    const curName = tryCall(() => String(self.folder().displayName() || ""), "");
+    if (edited.length && edited !== curName && responds(self, "_setFolderName:")) {
+      tryCall(() => self._setFolderName_(edited));
+    }
+    const finalName = tryCall(() => String(self.folder().displayName() || ""), "") || edited;
+    if (st.titleLabel) st.titleLabel.setText_(finalName);
+    if (st.containerView && st.isOpen) {
+      animate(0.22, 2, () => { st.containerView.setFrame_(st.openFrame); });
+    }
+  });
+
+  hook("SBFloatyFolderView", "folderDisplayNameDidChange:", (self, orig, folder) => {
+    orig();
+    const st = stateFor(self);
+    if (!st || !st.viewsSetup) return;
+    const name = tryCall(() => String(self.folder().displayName() || ""), "");
+    if (st.titleLabel) st.titleLabel.setText_(name);
+    if (st.titleField && !tryCall(() => !!st.titleField.isFirstResponder(), false)) {
+      st.titleField.setText_(name);
+    }
+  });
+
   hook("SBFloatyFolderView", "locationCountsAsInsideFolder:", (self, orig, pt) => {
     const st = stateFor(self);
     if (st && st.containerView) {
-      const f = st.openFrame;
+      const f = st.containerView.frame();
       const pad = 8.0;
       return pt[0] >= f[0] - pad && pt[0] <= f[0] + f[2] + pad &&
              pt[1] >= f[1] - pad && pt[1] <= f[1] + f[3] + pad;
@@ -1447,8 +1586,8 @@
 
   onPrefs(() => {
     if (!tweakOn) return;
-    applyFolderGridLayout(true);
     if (activeState && activeState.isOpen) {
+      applyScopedLayoutToFolderView(activeState.fv, activeState);
       applyLiveStyleToState(activeState);
       layoutClassicFolder(activeState.fv, activeState);
     }
@@ -1459,16 +1598,14 @@
     setNoFade(tweakOn);
     if (!tweakOn) {
       closeActiveFolder(false);
-      applyFolderGridLayout(false);
-    } else {
-      applyFolderGridLayout(true);
+      if (fallbackGlobalActive) applyFallbackGlobalGrid(false);
     }
   });
 
   after(0.8, () => {
     warmCaches();
-    if (tweakOn) applyFolderGridLayout(true);
+    if (tweakOn) getCustomFolderLayoutProvider(getColumns());
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.4 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.5 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();
