@@ -1,8 +1,7 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.9)
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.10)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
 //   - Full-width vertical drawer unfold/fold via scaleY transform on cardView (scaleX=1.0, NO icon zoom),
-//     keeping glassContainer + backdropView + arrowGlassView permanently at final frame & alpha=1.0 so
-//     Liquid Glass NEVER flickers, arrow NEVER splits into a diamond, and close NEVER pauses on a bar.
+//     folding cleanly to sub-pixel height (0.001) + final 18ms GPU alpha drop so zero 1px hairline lingers.
 //   - Blocks SpringBoard from hiding/fading the tapped folder icon during open so the folder icon never flashes.
 //   - Automatically expands upward or downward based on available space above/below the folder icon.
 //   - Scoped SBHCustomIconListLayoutProvider ONLY on open SBFloatyFolderView (closed folder icons stay 3x3).
@@ -17,8 +16,8 @@
   const ARROW_BOX_BLUR = 16.0;
   const ARROW_ROT = [0.70710678, 0.70710678, -0.70710678, 0.70710678, 0.0, 0.0]; // 45 deg
   const IDENTITY = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-  const UNFOLD_START_SY = 0.02;
-  const FOLD_END_SY = 0.01;
+  const UNFOLD_START_SY = 0.005;
+  const FOLD_END_SY = 0.001;
   const TITLE_H_NORMAL = 38.0;
   const TITLE_H_EDIT = 50.0;
   const DOTS_H = 22.0;
@@ -132,7 +131,7 @@
       } finally {
         UIView.commitAnimations();
       }
-      if (onDone) after(duration + 0.02, onDone);
+      if (onDone) after(duration + 0.005, onDone);
     } else {
       fn();
       if (onDone) onDone();
@@ -997,6 +996,7 @@
     if (st.cardView) {
       st.cardView.setBounds_([0.0, 0.0, m.panelW, m.panelH]);
       st.cardView.setCenter_([m.panelW * 0.5, m.panelH * 0.5]);
+      st.cardView.setAlpha_(1.0);
       st.cardView.setTransform_(st.isOpen ? IDENTITY : computeVerticalFoldTransform(m.panelH, flipped, UNFOLD_START_SY));
     }
 
@@ -1377,8 +1377,14 @@
         cleanupFolderState(fv, st);
         if (onFinished) onFinished();
       });
-      // Fade inner icons/title quickly in the first half while Liquid Glass stays alpha=1.0 folding cleanly to 1% height
+      // Fade inner icons/title quickly in the first half while Liquid Glass stays alpha=1.0 folding cleanly
       fadeOutInnerContent(st, duration * 0.45);
+      // Drop alpha only during the last ~18ms (when already flattened to a sliver) so zero 1px specular line lingers
+      if (duration > 0.01 && st.cardView) {
+        animateDelayed(duration * 0.88, duration * 0.12, 1, () => {
+          st.cardView.setAlpha_(0.0);
+        });
+      }
     } finally {
       suppressLayout = false;
     }
@@ -1417,6 +1423,11 @@
         restoreHomeShift(st);
       });
       fadeOutInnerContent(st, dur * 0.45);
+      if (dur > 0.01 && st.cardView) {
+        animateDelayed(dur * 0.88, dur * 0.12, 1, () => {
+          st.cardView.setAlpha_(0.0);
+        });
+      }
     } else {
       restoreHomeShift(st);
     }
@@ -1691,5 +1702,5 @@
     if (tweakOn) getCustomFolderLayoutProvider(getColumns());
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.9 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.10 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();
