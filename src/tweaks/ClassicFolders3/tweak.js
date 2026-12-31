@@ -1,7 +1,9 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.10)
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.11)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
-//   - Full-width vertical drawer unfold/fold via scaleY transform on cardView (scaleX=1.0, NO icon zoom),
-//     folding cleanly to sub-pixel height (0.001) + final 18ms GPU alpha drop so zero 1px hairline lingers.
+//   - Zero-alpha-touch architecture: containerView, cardView, glassContainer, backdropView, and arrowGlassView
+//     ALL stay permanently at alpha=1.0 so UIGlassContainerEffect NEVER breaks fusion into a diamond or flickers.
+//   - containerView (clipsToBounds=true) animates height 0 <-> panelH in lockstep with cardView's pure vertical
+//     scaleY fold (scaleX=1.0, full width) so close hits exact 0.0pt GPU clip height with zero 1px line linger.
 //   - Blocks SpringBoard from hiding/fading the tapped folder icon during open so the folder icon never flashes.
 //   - Automatically expands upward or downward based on available space above/below the folder icon.
 //   - Scoped SBHCustomIconListLayoutProvider ONLY on open SBFloatyFolderView (closed folder icons stay 3x3).
@@ -16,7 +18,8 @@
   const ARROW_BOX_BLUR = 16.0;
   const ARROW_ROT = [0.70710678, 0.70710678, -0.70710678, 0.70710678, 0.0, 0.0]; // 45 deg
   const IDENTITY = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
-  const UNFOLD_START_SY = 0.005;
+  const CLIP_PAD_X = 4.0;
+  const UNFOLD_START_SY = 0.002;
   const FOLD_END_SY = 0.001;
   const TITLE_H_NORMAL = 38.0;
   const TITLE_H_EDIT = 50.0;
@@ -493,12 +496,19 @@
     return maxAX > minAX ? Math.max(minAX, Math.min(maxAX, rawX)) : panelW * 0.5;
   }
 
-  // Pure vertical drawer fold transform (scaleX=1.0 full width, anchored at top or bottom edge).
-  // Keeps glassContainer, backdropView & arrowGlassView permanently at final frame & alpha=1.0!
-  function computeVerticalFoldTransform(panelH, flipped, sy) {
-    const py = flipped ? panelH : 0.0;
-    const ty = (1.0 - sy) * (py - panelH * 0.5);
-    return [1.0, 0.0, 0.0, sy, 0.0, ty];
+  // Pure vertical drawer fold transform anchored at local y=0 inside clip-host containerView.
+  // Works identically for BOTH downward and upward expansion because containerView's top edge
+  // tracks the moving top of the card while height animates 0.0 <-> panelH.
+  function computeFoldTransform(panelH, sy) {
+    return [1.0, 0.0, 0.0, sy, 0.0, -(1.0 - sy) * panelH * 0.5];
+  }
+
+  function containerRectFor(frame, collapsed, flipped) {
+    const x = frame[0] - CLIP_PAD_X;
+    const w = frame[2] + CLIP_PAD_X * 2.0;
+    if (!collapsed) return [x, frame[1], w, frame[3]];
+    const y = flipped ? (frame[1] + frame[3]) : frame[1];
+    return [x, y, w, 0.0];
   }
 
   function isProtectedFolderIconView(iv) {
@@ -690,18 +700,20 @@
     st.dismissView = dismissView;
     fv.addSubview_(dismissView);
 
-    // Outer container holds openFrame with identity transform (for exact hit-testing & keyboard shifts)
+    // Outer GPU clip-host animates height 0.0 <-> panelH (clipsToBounds=true, alpha=1.0 ALWAYS)
+    // so close clips cleanly to 0px on the render server without ever touching Liquid Glass alpha!
     const containerView = C.UIView.alloc().initWithFrame_([0, 0, 0, 0]);
-    containerView.setClipsToBounds_(false);
+    containerView.setClipsToBounds_(true);
     containerView.setBackgroundColor_(C.UIColor.clearColor());
+    containerView.setAlpha_(1.0);
     containerView.setHidden_(true);
     st.containerView = containerView;
 
-    // Inner cardView unfolds vertically at full width (scaleX=1.0, scaleY=0.02->1.0) while all Liquid Glass views
-    // stay permanently at final frame & alpha=1.0 (zero flicker, zero diamond split, zero close pause!)
+    // Inner cardView unfolds vertically at full width (scaleX=1.0) at alpha=1.0 ALWAYS
     const cardView = C.UIView.alloc().initWithFrame_([0, 0, 0, 0]);
     cardView.setClipsToBounds_(false);
     cardView.setBackgroundColor_(C.UIColor.clearColor());
+    cardView.setAlpha_(1.0);
     containerView.addSubview_(cardView);
     st.cardView = cardView;
 
@@ -985,19 +997,17 @@
     const bodyH = m.panelH - m.arrowH;
 
     // Keep card raised above the keyboard while the user is actively typing a new folder name
-    let targetContainerFrame = st.isOpen ? st.openFrame : st.wantedFrame;
-    if (st.isOpen && st.isEditingTitle && targetContainerFrame[1] > 220.0) {
-      targetContainerFrame = [targetContainerFrame[0], 196.0, targetContainerFrame[2], targetContainerFrame[3]];
+    let targetVisualFrame = st.isOpen ? st.openFrame : st.wantedFrame;
+    if (st.isOpen && st.isEditingTitle && targetVisualFrame[1] > 220.0) {
+      targetVisualFrame = [targetVisualFrame[0], 196.0, targetVisualFrame[2], targetVisualFrame[3]];
     }
-    st.containerView.setFrame_(targetContainerFrame);
-    st.containerView.setAlpha_(1.0);
+    st.containerView.setFrame_(containerRectFor(targetVisualFrame, !st.isOpen, flipped));
     fv.bringSubviewToFront_(st.containerView);
 
     if (st.cardView) {
       st.cardView.setBounds_([0.0, 0.0, m.panelW, m.panelH]);
-      st.cardView.setCenter_([m.panelW * 0.5, m.panelH * 0.5]);
-      st.cardView.setAlpha_(1.0);
-      st.cardView.setTransform_(st.isOpen ? IDENTITY : computeVerticalFoldTransform(m.panelH, flipped, UNFOLD_START_SY));
+      st.cardView.setCenter_([m.panelW * 0.5 + CLIP_PAD_X, m.panelH * 0.5]);
+      st.cardView.setTransform_(st.isOpen ? IDENTITY : computeFoldTransform(m.panelH, UNFOLD_START_SY));
     }
 
     if (st.glassContainer) {
@@ -1075,9 +1085,9 @@
     }
   }
 
-  // Full-width vertical drawer unfold via cardView scaleY (scaleX=1.0, Liquid Glass permanently at alpha=1.0)
+  // Full-width vertical drawer unfold: clip height 0 -> panelH + cardView scaleY 0.002 -> 1.0 (zero alpha change on glass!)
   function applyExpandedVisuals(st) {
-    if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.openFrame);
+    if (st.containerView) st.containerView.setFrame_(containerRectFor(st.openFrame, false, st.expandUpward));
     if (st.cardView) st.cardView.setTransform_(IDENTITY);
     if (st.titleLabel) st.titleLabel.setAlpha_(st.editing ? 0.0 : 1.0);
     if (st.titleField) st.titleField.setAlpha_(st.editing ? 1.0 : 0.0);
@@ -1086,11 +1096,11 @@
     if (st.wallBlurView) st.wallBlurView.setAlpha_(0.85);
   }
 
-  // Full-width vertical drawer fold down to hairline (sy=0.01) at alpha=1.0 (zero diamond split, zero linger!)
+  // Full-width vertical drawer fold: clip height panelH -> 0.0 + cardView scaleY 1.0 -> 0.001 (zero alpha change -> zero diamond, zero 1px line!)
   function applyCollapsedVisuals(st) {
     const panelH = st.openFrame[3];
-    if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.wantedFrame);
-    if (st.cardView) st.cardView.setTransform_(computeVerticalFoldTransform(panelH, st.expandUpward, FOLD_END_SY));
+    if (st.containerView) st.containerView.setFrame_(containerRectFor(st.wantedFrame, true, st.expandUpward));
+    if (st.cardView) st.cardView.setTransform_(computeFoldTransform(panelH, FOLD_END_SY));
     if (st.wallBlurView) st.wallBlurView.setAlpha_(0.0);
   }
 
@@ -1377,14 +1387,8 @@
         cleanupFolderState(fv, st);
         if (onFinished) onFinished();
       });
-      // Fade inner icons/title quickly in the first half while Liquid Glass stays alpha=1.0 folding cleanly
+      // Fade ONLY inner non-glass content (title/icons); NEVER touch alpha on cardView/containerView/glass!
       fadeOutInnerContent(st, duration * 0.45);
-      // Drop alpha only during the last ~18ms (when already flattened to a sliver) so zero 1px specular line lingers
-      if (duration > 0.01 && st.cardView) {
-        animateDelayed(duration * 0.88, duration * 0.12, 1, () => {
-          st.cardView.setAlpha_(0.0);
-        });
-      }
     } finally {
       suppressLayout = false;
     }
@@ -1423,11 +1427,6 @@
         restoreHomeShift(st);
       });
       fadeOutInnerContent(st, dur * 0.45);
-      if (dur > 0.01 && st.cardView) {
-        animateDelayed(dur * 0.88, dur * 0.12, 1, () => {
-          st.cardView.setAlpha_(0.0);
-        });
-      }
     } else {
       restoreHomeShift(st);
     }
@@ -1634,7 +1633,7 @@
     st.isEditingTitle = true;
     if (st.containerView && st.openFrame[1] > 220.0) {
       const raised = [st.openFrame[0], 196.0, st.openFrame[2], st.openFrame[3]];
-      animate(0.24, 2, () => { st.containerView.setFrame_(raised); });
+      animate(0.24, 2, () => { st.containerView.setFrame_(containerRectFor(raised, false, st.expandUpward)); });
     }
   });
 
@@ -1651,7 +1650,7 @@
     const finalName = tryCall(() => String(self.folder().displayName() || ""), "") || edited;
     if (st.titleLabel) st.titleLabel.setText_(finalName);
     if (st.containerView && st.isOpen) {
-      animate(0.22, 2, () => { st.containerView.setFrame_(st.openFrame); });
+      animate(0.22, 2, () => { st.containerView.setFrame_(containerRectFor(st.openFrame, false, st.expandUpward)); });
     }
   });
 
@@ -1702,5 +1701,5 @@
     if (tweakOn) getCustomFolderLayoutProvider(getColumns());
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.10 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.11 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();
