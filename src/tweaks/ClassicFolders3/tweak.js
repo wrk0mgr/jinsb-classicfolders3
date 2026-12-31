@@ -1,11 +1,11 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.1)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), adapted for jinsb's Script.m runtime:
-//   - Modern mode only, rendered procedurally with UIVisualEffectView + CAShapeLayer (zero PNGs).
-//   - Hooks SBFloatyFolderView directly (no %subclass needed); App Library pods stay untouched.
-//   - Uses native SBFolderTitleTextField for folder title & wiggle-mode renaming, and native
-//     locationCountsAsInsideFolder: for tap-outside dismissal.
-//   - Shifts Home Screen & Dock icons with composed CGAffineTransforms (compatible with AtriaLite)
-//     via block-free UIView animations, and restores all state cleanly on close or switch-off.
+//   - ZERO hooks on methods with ObjC block (@?) parameters (avoids jinsb Bridge.m block over-release crash).
+//   - Mounts directly on full-screen SBFloatyFolderView (never scalingView) for pixel-exact alignment.
+//   - Gives SBIconListView full 4-row grid height clipped by scrollView so icons stay 100% native size.
+//   - Uses a dedicated left-aligned UILabel for the folder title (reveals native SBFolderTitleTextField only in wiggle mode).
+//   - Suppresses both inner & outer SBFolderContainerView / SBFolderControllerBackgroundView full-screen blur.
+//   - Catches outside taps with a full-screen invisible dismissView + UITapGestureRecognizer (zero touch leak to Home Screen).
 
 (function () {
   "use strict";
@@ -13,18 +13,22 @@
   const ARROW_H = 12.0;
   const ARROW_W = 34.0;
   const CORNER_R = 18.0;
-  const TITLE_H = 36.0;
+  const TITLE_H = 38.0;
   const BOTTOM_PAD = 12.0;
   const DOTS_H = 20.0;
+  const GRID_ROWS = 4;
+  const ROW_H = 94.0;
+  const TOP_INSET = 6.0;
+  const BOTTOM_INSET = 10.0;
+  const SIDE_INSET = 18.0;
+  const FULL_LIST_H = TOP_INSET + GRID_ROWS * ROW_H + BOTTOM_INSET; // 392pt -> full 4-row height, zero icon shrinking
 
   const CF3_TAG_BASE = 848640; // 0xCF300
   let nextTag = CF3_TAG_BASE;
 
-  // Per-open-folder state keyed by unique UIView tag assigned to SBFloatyFolderView
   const states = new Map();
   let activeState = null;
   let pendingOpen = null;
-  let bypassPop = false;
   let tweakOn = true;
 
   // Saved stock SBIconLocationFolder grid configuration
@@ -157,6 +161,23 @@
     return null;
   }
 
+  function isClassicTargetController(fc) {
+    if (!fc) return false;
+    const floatyCls = cls("SBFloatyFolderController");
+    if (floatyCls && !tryCall(() => fc.isKindOfClass_(floatyCls), false)) return false;
+    let loc = "";
+    if (responds(fc, "originatingIconLocation")) {
+      loc = tryCall(() => String(fc.originatingIconLocation() || ""), "");
+    }
+    if (!loc && responds(fc, "folderIconView")) {
+      const iv = tryCall(() => fc.folderIconView(), null);
+      if (iv && responds(iv, "location")) loc = tryCall(() => String(iv.location() || ""), "");
+    }
+    if (!loc) return true; // Default SBFloatyFolderController from Home Screen if location not set yet
+    if (loc.indexOf("AppLibrary") !== -1) return false;
+    return loc.indexOf("Root") !== -1 || loc.indexOf("Dock") !== -1;
+  }
+
   function setIconLabelAlpha(iconView, alpha) {
     if (!iconView) return;
     if (responds(iconView, "setIconLabelAlpha:")) {
@@ -226,13 +247,13 @@
       if (appliedCols === wantCols) return;
 
       cfg.setNumberOfPortraitColumns_(wantCols);
-      cfg.setNumberOfPortraitRows_(Math.max(stockGrid.pRows, 4));
+      cfg.setNumberOfPortraitRows_(GRID_ROWS);
       cfg.setNumberOfLandscapeColumns_(Math.max(wantCols, 4));
       cfg.setNumberOfLandscapeRows_(Math.max(stockGrid.pRows, 3));
-      cfg.setPortraitLayoutInsets_([4.0, 14.0, 10.0, 14.0]);
-      cfg.setLandscapeLayoutInsets_([4.0, 14.0, 10.0, 14.0]);
+      cfg.setPortraitLayoutInsets_([TOP_INSET, SIDE_INSET, BOTTOM_INSET, SIDE_INSET]);
+      cfg.setLandscapeLayoutInsets_([TOP_INSET, SIDE_INSET, BOTTOM_INSET, SIDE_INSET]);
       appliedCols = wantCols;
-      log("folder grid updated:", wantCols, "cols x", Math.max(stockGrid.pRows, 4), "rows");
+      log("folder grid updated:", wantCols, "cols x", GRID_ROWS, "rows");
     });
   }
 
@@ -246,8 +267,7 @@
         if (eff) return eff;
       }
     }
-    // UIBlurEffectStyle raw values:
-    // 7 = SystemThinMaterial, 8 = SystemMaterial, 13 = SystemMaterialLight, 18 = SystemMaterialDark
+    // UIBlurEffectStyle: 7 = SystemThinMaterial, 8 = SystemMaterial, 13 = SystemMaterialLight, 18 = SystemMaterialDark
     let blurStyle = 8;
     if (material === "轻薄") blurStyle = 7;
     else if (material === "浅色") blurStyle = 13;
@@ -255,22 +275,24 @@
     return cls("UIBlurEffect").effectWithStyle_(blurStyle);
   }
 
+  function isLightTitle(labelPref, material) {
+    if (labelPref === "白色") return true;
+    if (labelPref === "黑色") return false;
+    // Match iOS Home Screen white icon labels unless Light material is explicitly selected
+    return material !== "浅色";
+  }
+
   function makeTitleColor(labelPref, material) {
     const UIColor = cls("UIColor");
-    if (labelPref === "白色") return UIColor.whiteColor();
-    if (labelPref === "黑色") return UIColor.blackColor();
-    if (material === "深色") return UIColor.whiteColor();
-    if (material === "浅色") return UIColor.blackColor();
-    return UIColor.labelColor();
+    return isLightTitle(labelPref, material) ? UIColor.whiteColor() : UIColor.blackColor();
   }
 
   function makeBorderColor(material) {
     const UIColor = cls("UIColor");
     if (material === "浅色") return UIColor.colorWithWhite_alpha_(0.0, 0.14);
-    return UIColor.colorWithWhite_alpha_(1.0, 0.24);
+    return UIColor.colorWithWhite_alpha_(1.0, 0.28);
   }
 
-  // Builds a single continuous rounded-rectangle + rounded-tip triangle notch UIBezierPath.
   function buildModernFolderPath(w, h, arrowCenterX, flipped) {
     const W = Math.max(w, 60.0);
     const H = Math.max(h, ARROW_H + 2.0 * CORNER_R + 4.0);
@@ -285,7 +307,6 @@
     const HALF_PI = PI * 0.5;
 
     if (!flipped) {
-      // Notch on TOP edge pointing UP to y = 0; body from y = ARROW_H to H
       const top = ARROW_H;
       p.moveToPoint_([r, top]);
       p.addLineToPoint_([ax - halfW, top]);
@@ -302,7 +323,6 @@
       p.call("addArcWithCenter:radius:startAngle:endAngle:clockwise:", [r, top + r], r, PI, 3.0 * HALF_PI, true);
       p.closePath();
     } else {
-      // Notch on BOTTOM edge pointing DOWN to y = H; body from y = 0 to H - ARROW_H
       const bot = H - ARROW_H;
       p.moveToPoint_([r, 0.0]);
       p.addLineToPoint_([W - r, 0.0]);
@@ -345,7 +365,7 @@
     st.lastPathFlipped = flipped;
   }
 
-  // ---------------- state management ----------------
+  // ---------------- state management & stock chrome suppression ----------------
 
   function stateFor(fv) {
     if (!fv) return null;
@@ -378,48 +398,112 @@
       folderController: null,
       folderIconView: null,
       rootFolderView: null,
-      hostView: null,
+      dismissView: null,
+      tapRecognizer: null,
       containerView: null,
       contentHolder: null,
       backdropView: null,
       maskLayer: null,
       borderLayer: null,
+      titleLabel: null,
       titleField: null,
-      fallbackLabel: null,
       wallBlurView: null,
-      savedViews: []
+      savedViews: [],
+      hiddenBackdrops: []
     };
     states.set(tag, st);
     return st;
   }
 
-  function hideStockChrome(fv, host) {
-    const clip = tryCall(() => fv.valueForKey_("_scrollClipView"), null);
-    if (clip) {
-      clip.setHidden_(true);
-      clip.setAlpha_(0.0);
+  function suppressBackdropView(v, st) {
+    if (!v) return;
+    if (st) {
+      let seen = false;
+      for (const h of st.hiddenBackdrops) {
+        if (sameObj(h.view, v)) { seen = true; break; }
+      }
+      if (!seen) {
+        st.hiddenBackdrops.push({ view: v, alpha: tryCall(() => v.alpha(), 1.0), hidden: tryCall(() => !!v.isHidden(), false) });
+      }
     }
+    tryCall(() => {
+      v.setAlpha_(0.0);
+      v.setHidden_(true);
+    });
+  }
+
+  function restoreBackdrops(st) {
+    if (!st || !st.hiddenBackdrops.length) return;
+    for (const h of st.hiddenBackdrops) {
+      tryCall(() => {
+        h.view.setHidden_(h.hidden);
+        h.view.setAlpha_(h.alpha);
+      });
+    }
+    st.hiddenBackdrops = [];
+  }
+
+  function hideStockChrome(fv, st, logBackdrops) {
+    // 1. Hide stock square folder background clip view & scaling view
+    const clip = tryCall(() => fv.valueForKey_("_scrollClipView"), null);
+    if (clip) { clip.setHidden_(true); clip.setAlpha_(0.0); }
+
+    const scaling = responds(fv, "scalingView") ? tryCall(() => fv.scalingView(), null) : null;
+    if (scaling && !sameObj(scaling, fv)) {
+      scaling.setHidden_(true);
+      scaling.setAlpha_(0.0);
+    }
+
     for (const v of toArr(fv.subviews())) {
-      if (classNameOf(v) === "SBFloatyFolderBackgroundClipView") {
+      const cn = classNameOf(v);
+      if (cn === "SBFloatyFolderBackgroundClipView") {
         v.setHidden_(true);
         v.setAlpha_(0.0);
       }
     }
-    if (host && !sameObj(host, fv)) {
-      for (const v of toArr(host.subviews())) {
-        if (classNameOf(v) === "SBFloatyFolderBackgroundClipView") {
-          v.setHidden_(true);
-          v.setAlpha_(0.0);
+
+    // 2. Walk superview chain (inner & outer SBFolderContainerView + SBIconContentView) to suppress stock folder blur
+    let cur = tryCall(() => fv.superview(), null);
+    const foundNames = [];
+    for (let depth = 0; depth < 4 && cur; depth++) {
+      const cn = classNameOf(cur);
+      if (cn === "SBFolderContainerView" && responds(cur, "backgroundView")) {
+        const bg = tryCall(() => cur.backgroundView(), null);
+        if (bg) {
+          suppressBackdropView(bg, st);
+          if (logBackdrops) foundNames.push("containerBg:" + classNameOf(bg));
         }
       }
-    }
-    const sv = tryCall(() => fv.superview(), null);
-    if (sv && classNameOf(sv) === "SBFolderContainerView" && responds(sv, "backgroundView")) {
-      const bg = sv.backgroundView();
-      if (bg) {
-        bg.setAlpha_(0.0);
-        bg.setHidden_(true);
+      // Check sibling backdrop/blur views at SBFolderContainerView / SBIconContentView / SBHomeScreenView levels
+      if (cn === "SBFolderContainerView" || cn === "SBIconContentView" || cn === "SBHomeScreenView") {
+        for (const sib of toArr(cur.subviews())) {
+          if (sameObj(sib, fv)) continue;
+          const scn = classNameOf(sib);
+          if (scn.indexOf("FolderControllerBackground") !== -1 ||
+              scn.indexOf("HomeScreenBackdrop") !== -1 ||
+              scn.indexOf("FolderBackground") !== -1 ||
+              scn.indexOf("FolderBlur") !== -1) {
+            suppressBackdropView(sib, st);
+            if (logBackdrops) foundNames.push("sib:" + scn);
+          } else if (logBackdrops && !tryCall(() => sib.isHidden(), true) && tryCall(() => sib.alpha(), 0) > 0.01) {
+            const sf = tryCall(() => sib.frame(), [0, 0, 0, 0]);
+            if (sf[2] >= device.width - 10 && sf[3] >= device.height - 10 &&
+                scn !== "SBFolderContainerView" && scn !== "SBRootFolderView" && scn !== "SBIconContentView") {
+              foundNames.push("full:" + scn);
+            }
+          }
+        }
       }
+      cur = tryCall(() => cur.superview(), null);
+    }
+
+    // 3. Global sweep for any active SBFolderControllerBackgroundView
+    for (const bgv of views("SBFolderControllerBackgroundView")) {
+      suppressBackdropView(bgv, st);
+    }
+
+    if (logBackdrops && foundNames.length) {
+      log("backdrops:", foundNames.join(", "));
     }
   }
 
@@ -434,15 +518,18 @@
     const material = getMaterial();
     const labelPref = getLabelColorPref();
 
-    // Only use scalingView if it is actually mounted inside fv; otherwise mount directly in fv.
-    let host = fv;
-    const scaling = responds(fv, "scalingView") ? tryCall(() => fv.scalingView(), null) : null;
-    if (scaling && sameObj(tryCall(() => scaling.superview(), null), fv)) {
-      host = scaling;
-    }
-    st.hostView = host;
+    // Always mount directly on full-screen SBFloatyFolderView (never scalingView!)
+    const bounds = fv.bounds();
+    const bw = (bounds && bounds[2] > 1) ? bounds[2] : device.width;
+    const bh = (bounds && bounds[3] > 1) ? bounds[3] : device.height;
 
-    hideStockChrome(fv, host);
+    // Full-screen invisible hit-catcher below containerView so taps outside NEVER leak to Home Screen
+    const dismissView = UIView.alloc().initWithFrame_([0, 0, bw, bh]);
+    dismissView.setAutoresizingMask_(18); // FlexibleWidth | FlexibleHeight
+    dismissView.setBackgroundColor_(UIColor.colorWithWhite_alpha_(0.0, 0.004));
+    dismissView.setUserInteractionEnabled_(true);
+    st.dismissView = dismissView;
+    fv.addSubview_(dismissView);
 
     const containerView = UIView.alloc().initWithFrame_([0, 0, 0, 0]);
     containerView.setClipsToBounds_(true);
@@ -469,36 +556,36 @@
     contentHolder.layer().addSublayer_(borderLayer);
     st.borderLayer = borderLayer;
 
-    const titleColor = makeTitleColor(labelPref, material);
+    // Dedicated crisp left-aligned UILabel for folder title (no SBFolderTitleTextField 31pt inset!)
     const titleFont = UIFont.systemFontOfSize_weight_(20.0, 0.3);
+    const titleLabel = cls("UILabel").alloc().initWithFrame_([0, 0, 0, 0]);
+    const folderName = tryCall(() => fv.folder().displayName(), "") || "";
+    titleLabel.setText_(folderName);
+    titleLabel.setFont_(titleFont);
+    titleLabel.setTextAlignment_(0);
+    contentHolder.addSubview_(titleLabel);
+    st.titleLabel = titleLabel;
 
-    // Reuse SpringBoard's native SBFolderTitleTextField so both title display and wiggle-mode rename work natively
+    // Keep native SBFolderTitleTextField hidden until wiggle-mode editing
     const titleField = responds(fv, "_titleTextField")
       ? tryCall(() => fv._titleTextField(), null)
       : tryCall(() => fv.valueForKey_("_titleTextField"), null);
-
     if (titleField) {
-      titleField.setHidden_(false);
-      titleField.setAlpha_(1.0);
-      titleField.setTextAlignment_(0); // Left
+      titleField.setHidden_(true);
+      titleField.setAlpha_(0.0);
       titleField.setFont_(titleFont);
-      titleField.setTextColor_(titleColor);
+      titleField.setTextAlignment_(0);
       contentHolder.addSubview_(titleField);
       st.titleField = titleField;
-    } else {
-      const lbl = cls("UILabel").alloc().initWithFrame_([0, 0, 0, 0]);
-      const folderName = tryCall(() => fv.folder().displayName(), "") || "";
-      lbl.setText_(folderName);
-      lbl.setTextColor_(titleColor);
-      lbl.setFont_(titleFont);
-      contentHolder.addSubview_(lbl);
-      st.fallbackLabel = lbl;
     }
+
+    applyLiveStyleToState(st);
 
     const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
     if (scrollView) {
       scrollView.setClipsToBounds_(true);
       scrollView.setShowsHorizontalScrollIndicator_(false);
+      scrollView.setTransform_([1, 0, 0, 1, 0, 0]);
       contentHolder.addSubview_(scrollView);
     }
 
@@ -507,18 +594,39 @@
       contentHolder.addSubview_(pageControl);
     }
 
-    host.addSubview_(containerView);
+    fv.addSubview_(containerView);
+    hideStockChrome(fv, st, false);
+  }
+
+  function attachDismissTap(st, innerFC) {
+    if (!st || !st.dismissView || st.tapRecognizer || !innerFC) return;
+    tryCall(() => {
+      const tap = cls("UITapGestureRecognizer").alloc().initWithTarget_action_(innerFC, "_closeFolder");
+      tap.setNumberOfTapsRequired_(1);
+      tap.setNumberOfTouchesRequired_(1);
+      st.dismissView.addGestureRecognizer_(tap);
+      st.tapRecognizer = tap;
+    });
   }
 
   function applyLiveStyleToState(st) {
     if (!st || !st.viewsSetup) return;
+    const UIColor = cls("UIColor");
     const material = getMaterial();
     const labelPref = getLabelColorPref();
+    const lightText = isLightTitle(labelPref, material);
     const titleColor = makeTitleColor(labelPref, material);
+
     if (st.backdropView) st.backdropView.setEffect_(makeVisualEffect(material));
     if (st.borderLayer) st.borderLayer.setStrokeColor_(makeBorderColor(material).CGColor());
-    if (st.titleField) st.titleField.setTextColor_(titleColor);
-    if (st.fallbackLabel) st.fallbackLabel.setTextColor_(titleColor);
+    if (st.titleLabel) {
+      st.titleLabel.setTextColor_(titleColor);
+      st.titleLabel.setShadowColor_(lightText ? UIColor.colorWithWhite_alpha_(0.0, 0.28) : UIColor.clearColor());
+      st.titleLabel.setShadowOffset_([0.0, 0.5]);
+    }
+    if (st.titleField) {
+      st.titleField.setTextColor_(titleColor);
+    }
   }
 
   // ---------------- layout ----------------
@@ -526,7 +634,7 @@
   function layoutClassicFolder(fv, st) {
     if (!st || !st.containerView || !st.contentHolder) return;
 
-    hideStockChrome(fv, st.hostView);
+    hideStockChrome(fv, st, false);
 
     let bounds = fv.bounds();
     if (!bounds || bounds[2] < 1.0 || bounds[3] < 1.0) {
@@ -535,11 +643,16 @@
     const bw = bounds[2];
     const bh = bounds[3];
 
+    if (st.dismissView) {
+      st.dismissView.setFrame_([0, 0, bw, bh]);
+    }
+
     const cols = Math.max(1, getColumns());
     const lists = toArr(responds(fv, "iconListViews") ? fv.iconListViews() : null);
+    const editing = !!(responds(fv, "isEditing") && fv.isEditing());
     let maxRows = 1;
-    if (responds(fv, "isEditing") && fv.isEditing()) {
-      maxRows = 4;
+    if (editing) {
+      maxRows = GRID_ROWS;
     } else {
       for (const lv of lists) {
         let cnt = 0;
@@ -550,20 +663,20 @@
           cnt = toArr(lv.visibleIcons()).length;
         }
         let r = cnt > 0 ? Math.ceil(cnt / cols) : 1;
-        if (r > 4) r = 4;
+        if (r > GRID_ROWS) r = GRID_ROWS;
         if (r > maxRows) maxRows = r;
       }
     }
 
     const showDots = lists.length > 1;
-    const rowH = maxRows === 1 ? 88.0 : 94.0;
     const hMargin = bw > 500.0 ? 40.0 : 11.0;
     const panelW = bw - hMargin * 2.0;
     const dotsH = showDots ? DOTS_H : 0.0;
-    let panelH = ARROW_H + TITLE_H + rowH * maxRows + dotsH + BOTTOM_PAD;
+    const scrollVisibleH = TOP_INSET + maxRows * ROW_H + (maxRows === GRID_ROWS ? BOTTOM_INSET : 4.0);
+    let panelH = ARROW_H + TITLE_H + scrollVisibleH + dotsH + BOTTOM_PAD;
 
     const safe = tryCall(() => fv.safeAreaInsets(), [59, 0, 34, 0]) || [59, 0, 34, 0];
-    const maxAllowedH = bh - safe[0] - safe[2] - 130.0;
+    const maxAllowedH = bh - safe[0] - safe[2] - 120.0;
     if (maxAllowedH > 180.0 && panelH > maxAllowedH) panelH = maxAllowedH;
 
     let yPos = 0.0;
@@ -576,7 +689,7 @@
       yPos = dockTop - panelH - 4.0;
       if (yPos < safe[0] + 8.0) yPos = safe[0] + 8.0;
     } else {
-      yPos = origR[1] + origR[3] + 8.0;
+      yPos = origR[1] + origR[3] + 6.0;
       if (yPos < safe[0] + 60.0) yPos = safe[0] + 60.0;
       const bottomLimit = bh - safe[2] - 16.0;
       if (yPos + panelH > bottomLimit) {
@@ -596,6 +709,12 @@
       targetContainerFrame = [hMargin, closedY, panelW, 0.0];
     }
 
+    // Ensure containerView stays directly in fv above dismissView
+    if (!sameObj(tryCall(() => st.containerView.superview(), null), fv)) {
+      fv.addSubview_(st.containerView);
+    }
+    fv.bringSubviewToFront_(st.containerView);
+
     st.containerView.setFrame_(targetContainerFrame);
     st.containerView.setClipsToBounds_(st.magnificationFraction === 0.0);
 
@@ -607,13 +726,17 @@
     updateBackdropPath(st, panelW, panelH, arrowX, st.isInDock);
 
     const bodyTop = st.isInDock ? 0.0 : ARROW_H;
+    if (st.titleLabel) {
+      st.titleLabel.setFrame_([20.0, bodyTop + 10.0, panelW - 40.0, 26.0]);
+      st.titleLabel.setAlpha_(editing ? 0.0 : (1.0 - st.magnificationFraction));
+    }
     if (st.titleField) {
       if (!sameObj(tryCall(() => st.titleField.superview(), null), st.contentHolder)) {
         st.contentHolder.addSubview_(st.titleField);
       }
-      st.titleField.setFrame_([18.0, bodyTop + 6.0, panelW - 36.0, 32.0]);
-    } else if (st.fallbackLabel) {
-      st.fallbackLabel.setFrame_([20.0, bodyTop + 10.0, panelW - 40.0, 26.0]);
+      st.titleField.setHidden_(!editing);
+      st.titleField.setAlpha_(editing ? 1.0 : 0.0);
+      st.titleField.setFrame_([12.0, bodyTop + 4.0, panelW - 24.0, 36.0]);
     }
 
     const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
@@ -631,7 +754,12 @@
       st.lastScrollFrame = scrollFrame;
       for (let i = 0; i < lists.length; i++) {
         const lv = lists[i];
-        const lf = [i * panelW, 0.0, panelW, scrollH];
+        // Always give SBIconListView full 4-row height (FULL_LIST_H) so iOS never shrinks icons!
+        const lf = [i * panelW, 0.0, panelW, FULL_LIST_H];
+        if (responds(lv, "setIconContentScale:")) {
+          tryCall(() => { if (Math.abs(lv.iconContentScale() - 1.0) > 0.01) lv.setIconContentScale_(1.0); });
+        }
+        lv.setTransform_([1, 0, 0, 1, 0, 0]);
         if (!rectEqual(lv.frame(), lf)) lv.setFrame_(lf);
         if (changed) {
           if (responds(lv, "setIconsNeedLayout")) lv.setIconsNeedLayout();
@@ -656,7 +784,6 @@
   // ---------------- Home Screen view shifting & clean restoration ----------------
 
   function translateTransform(t, dy) {
-    // CGAffineTransformConcat(t, CGAffineTransformMakeTranslation(0, dy))
     return [t[0], t[1], t[2], t[3], t[4], t[5] + dy];
   }
 
@@ -748,9 +875,18 @@
 
   function cleanupFolderState(fv, st) {
     if (!st) return;
+    restoreBackdrops(st);
     tryCall(() => {
       const sv = fv ? fv.superview() : null;
       if (sv) sv.setClipsToBounds_(true);
+      if (st.dismissView && st.tapRecognizer) {
+        st.dismissView.removeGestureRecognizer_(st.tapRecognizer);
+        st.tapRecognizer = null;
+      }
+      if (st.dismissView) {
+        st.dismissView.removeFromSuperview();
+        st.dismissView = null;
+      }
       if (st.wallBlurView) {
         st.wallBlurView.removeFromSuperview();
         st.wallBlurView = null;
@@ -763,60 +899,100 @@
     if (activeState === st) activeState = null;
   }
 
-  // ---------------- open & close orchestration ----------------
+  // ---------------- open & close orchestration (100% block-free!) ----------------
 
-  function openClassicFolder(fv, innerFC, outerFC, iconView, originRect, locStr, animated) {
+  function preparePendingOpen(outerFC, innerFC) {
+    if (!tweakOn || !isClassicTargetController(innerFC)) return false;
+    if (pendingOpen && sameObj(pendingOpen.innerFC, innerFC)) return true;
+
+    const rfv = getRootFolderView();
+    let iconView = responds(innerFC, "folderIconView") ? tryCall(() => innerFC.folderIconView(), null) : null;
+    if (!iconView && outerFC && responds(outerFC, "firstIconViewForIcon:")) {
+      const folder = responds(innerFC, "folder") ? tryCall(() => innerFC.folder(), null) : null;
+      const icon = folder && responds(folder, "icon") ? tryCall(() => folder.icon(), null) : null;
+      if (icon) iconView = tryCall(() => outerFC.firstIconViewForIcon_(icon), null);
+    }
+    const locStr = responds(innerFC, "originatingIconLocation")
+      ? tryCall(() => String(innerFC.originatingIconLocation() || ""), "")
+      : "";
+    const originRect = (iconView && rfv)
+      ? tryCall(() => iconView.convertRect_toView_(iconView.bounds(), rfv), null)
+      : null;
+
+    pendingOpen = {
+      outerFC: outerFC,
+      innerFC: innerFC,
+      iconView: iconView,
+      originRect: originRect,
+      locStr: locStr
+    };
+
+    if (responds(innerFC, "setBackgroundEffect:")) tryCall(() => innerFC.setBackgroundEffect_(0));
+    return true;
+  }
+
+  function openClassicFolder(fv, innerFC, outerFC, animated) {
+    if (!fv || !tweakOn) return;
     const st = createStateFor(fv);
     if (st.isOpen) return;
 
     if (activeState && activeState !== st) {
-      closeClassicFolder(activeState.fv, activeState, false, null);
+      restoreHomeShift(activeState);
+      cleanupFolderState(activeState.fv, activeState);
     }
     activeState = st;
 
     applyFolderGridLayout(true);
     setupFolderViews(fv, st);
+    attachDismissTap(st, innerFC);
 
     const rfv = getRootFolderView();
+    const p = (pendingOpen && sameObj(pendingOpen.innerFC, innerFC)) ? pendingOpen : null;
+    const iconView = (p && p.iconView) ||
+      (responds(innerFC, "folderIconView") ? tryCall(() => innerFC.folderIconView(), null) : null);
+    const locStr = (p && p.locStr) ||
+      (responds(innerFC, "originatingIconLocation") ? tryCall(() => String(innerFC.originatingIconLocation() || ""), "") : "");
+
     st.folderController = innerFC;
-    st.outerFC = outerFC;
+    st.outerFC = outerFC || (responds(innerFC, "outerFolderController") ? innerFC.outerFolderController() : getRootFolderController());
     st.folderIconView = iconView;
     st.rootFolderView = rfv;
-    st.isInDock = (locStr && locStr.indexOf("Dock") !== -1) ||
+    st.isInDock = (locStr.indexOf("Dock") !== -1) ||
                   (iconView && responds(iconView, "location") && String(iconView.location()).indexOf("Dock") !== -1);
-    if (originRect && originRect[2] > 5) {
-      st.originIconRect = originRect;
+
+    if (p && p.originRect && p.originRect[2] > 5) {
+      st.originIconRect = p.originRect;
     } else if (iconView && rfv) {
       st.originIconRect = iconView.convertRect_toView_(iconView.bounds(), rfv);
     }
 
-    applyLiveStyleToState(st);
-    if (st.fallbackLabel) {
-      st.fallbackLabel.setText_(tryCall(() => fv.folder().displayName(), "") || "");
-    }
+    pendingOpen = null;
 
-    // Closed initial geometry (height = 0) before animating open
+    applyLiveStyleToState(st);
+    const folderName = tryCall(() => fv.folder().displayName(), "") || "";
+    if (st.titleLabel) st.titleLabel.setText_(folderName);
+
+    // Lay out closed state (height = 0) before animating open
     st.isOpen = false;
     layoutClassicFolder(fv, st);
 
     const sv = tryCall(() => fv.superview(), null);
     if (sv) sv.setClipsToBounds_(false);
 
-    if (getBlurWallpaper() && !st.wallBlurView && st.hostView && st.containerView) {
+    if (getBlurWallpaper() && !st.wallBlurView && st.containerView) {
       const blur = cls("UIVisualEffectView").alloc().initWithEffect_(
-        cls("UIBlurEffect").effectWithStyle_(6) // UIBlurEffectStyleSystemUltraThinMaterial
+        cls("UIBlurEffect").effectWithStyle_(6) // SystemUltraThinMaterial
       );
       blur.setFrame_(fv.bounds());
-      blur.setAutoresizingMask_(18); // FlexibleWidth | FlexibleHeight
+      blur.setAutoresizingMask_(18);
       blur.setAlpha_(0.0);
       blur.setUserInteractionEnabled_(false);
-      st.hostView.insertSubview_belowSubview_(blur, st.containerView);
+      fv.insertSubview_belowSubview_(blur, st.containerView);
       st.wallBlurView = blur;
     }
 
     st.isOpen = true;
-    const duration = animated ? 0.30 * getSpeed() : 0.0;
-    const folderName = tryCall(() => fv.folder().displayName(), "") || "";
+    const duration = animated ? 0.28 * getSpeed() : 0.0;
     log("open:", folderName, "inDock=" + st.isInDock, "cols=" + getColumns(),
         "origin=" + JSON.stringify(st.originIconRect.map(Math.round)),
         "panel=" + JSON.stringify(st.wantedFrame.map(Math.round)));
@@ -826,14 +1002,17 @@
       layoutClassicFolder(fv, st);
       if (st.wallBlurView) st.wallBlurView.setAlpha_(0.85);
     }, () => {
-      if (st.isOpen) keepFolderIconVisible(st.folderIconView);
-    });
-
-    // Guard against SpringBoard hiding the source icon right after push finishes
-    after(0.03, () => {
       if (st.isOpen) {
         keepFolderIconVisible(st.folderIconView);
-        hideStockChrome(fv, st.hostView);
+        hideStockChrome(fv, st, false);
+      }
+    });
+
+    // Post-open pass: ensure source icon stays visible, backdrops stay hidden, and log any unexpected blur layer
+    after(0.05, () => {
+      if (st.isOpen) {
+        keepFolderIconVisible(st.folderIconView);
+        hideStockChrome(fv, st, true);
       }
     });
   }
@@ -848,7 +1027,8 @@
     if (activeState === st) activeState = null;
 
     tryCall(() => fv.endEditing_(true));
-    const duration = animated ? 0.26 * getSpeed() : 0.0;
+    const duration = animated ? 0.24 * getSpeed() : 0.0;
+    log("close: animated=" + !!animated);
 
     animate(duration, () => {
       layoutClassicFolder(fv, st);
@@ -862,115 +1042,29 @@
 
   function closeActiveFolder(animated) {
     const st = activeState;
-    if (!st || !st.isOpen) return;
-    const outer = st.outerFC || (st.folderController && responds(st.folderController, "outerFolderController")
-      ? st.folderController.outerFolderController() : null);
+    if (!st || !st.isOpen || st.isClosing) return;
+    const outer = st.outerFC || getRootFolderController();
     closeClassicFolder(st.fv, st, animated, () => {
+      // Safe: popFolderAnimated:completion: is NOT hooked, and completion is null (zero block bridging!)
       if (outer && responds(outer, "popFolderAnimated:completion:")) {
-        bypassPop = true;
-        try { outer.popFolderAnimated_completion_(false, null); } finally { bypassPop = false; }
+        outer.popFolderAnimated_completion_(false, null);
       } else {
         const im = getIconManager();
         if (im && responds(im, "closeFolderAnimated:withCompletion:")) {
-          bypassPop = true;
-          try { im.closeFolderAnimated_withCompletion_(false, null); } finally { bypassPop = false; }
+          im.closeFolderAnimated_withCompletion_(false, null);
         }
       }
     });
   }
 
-  // ---------------- verify target classes ----------------
-
-  if (!cls("SBFloatyFolderView") || !cls("SBFloatyFolderController") || !cls("SBFolderController")) {
-    log("SBFloatyFolder classes not found on this iOS version - skipping");
-    return;
-  }
-
-  // ---------------- install hooks ----------------
-
-  // Zero-IPC native replacement: keep Home Screen & Dock visible while folder is open
-  const setNoFade = always("SBFolderController", "_homescreenAndDockShouldFade", 0);
-
-  // 1. SBFolderController open / close lifecycle
-  hook("SBFolderController", "pushFolderIcon:location:animated:completion:", (self, orig, folderIcon, location, animated, completion) => {
-    const locStr = location ? String(location) : "";
-    const isHomeOrDock = locStr.indexOf("Root") !== -1 || locStr.indexOf("Dock") !== -1;
-    if (!tweakOn || !folderIcon || !isHomeOrDock || !tryCall(() => self.shouldOpenFolderIcon_(folderIcon), false)) {
-      orig();
-      return;
-    }
-
-    const folder = tryCall(() => folderIcon.folder(), null);
-    const fcClass = folder ? tryCall(() => self.controllerClassForFolder_(folder), null) : null;
-    const floatyCls = cls("SBFloatyFolderController");
-    if (!fcClass || (floatyCls && !tryCall(() => fcClass.isSubclassOfClass_(floatyCls), false))) {
-      orig();
-      return;
-    }
-
-    const rfv = getRootFolderView();
-    const tappedIconView = responds(self, "firstIconViewForIcon:") ? tryCall(() => self.firstIconViewForIcon_(folderIcon), null) : null;
-    const originRect = (tappedIconView && rfv)
-      ? tryCall(() => tappedIconView.convertRect_toView_(tappedIconView.bounds(), rfv), null)
-      : null;
-
-    pendingOpen = { location: locStr, iconView: tappedIconView, originRect: originRect, rfv: rfv };
-    try {
-      // Omit the 4th arg so Script.m keeps SpringBoard's original completion block intact!
-      orig(folderIcon, location, false);
-    } finally {
-      pendingOpen = null;
-    }
-
-    const inner = responds(self, "innerFolderController") ? self.innerFolderController() : null;
-    if (inner) {
-      const fv = responds(inner, "folderView") ? inner.folderView() : inner.contentView();
-      const fiv = (responds(inner, "folderIconView") && inner.folderIconView()) || tappedIconView;
-      if (fv) {
-        openClassicFolder(fv, inner, self, fiv, originRect, locStr, !!animated);
-      }
-    }
-  });
-
-  hook("SBFolderController", "popFolderAnimated:completion:", (self, orig, animated, completion) => {
-    if (bypassPop) {
-      orig();
-      return;
-    }
-    const inner = responds(self, "innerFolderController") ? self.innerFolderController() : null;
-    if (!inner) {
-      orig();
-      return;
-    }
-    if (responds(inner, "innerFolderController") && inner.innerFolderController()) {
-      orig();
-      return;
-    }
-
-    const fv = responds(inner, "folderView") ? inner.folderView() : inner.contentView();
+  function handleExternalClose(fc, animated) {
+    if (!fc) return;
+    const fv = responds(fc, "folderView") ? tryCall(() => fc.folderView(), null)
+      : (responds(fc, "contentView") ? tryCall(() => fc.contentView(), null) : null);
     const st = stateFor(fv);
-    if (!st || !st.isOpen) {
-      orig();
-      return;
-    }
+    if (!st || (!st.isOpen && !st.savedViews.length)) return;
     if (st.isClosing) return;
 
-    log("close: animated=" + !!animated + " hasCompletion=" + !!completion);
-
-    if (animated && !completion) {
-      closeClassicFolder(fv, st, true, () => {
-        bypassPop = true;
-        try {
-          self.popFolderAnimated_completion_(false, null);
-        } finally {
-          bypassPop = false;
-        }
-      });
-      return;
-    }
-
-    // Immediate dismiss OR caller supplied a completion block that must execute without deadlock:
-    // animate Home Screen restoration smoothly while letting orig(false) run SpringBoard's completion.
     st.isOpen = false;
     st.isClosing = true;
     if (activeState === st) activeState = null;
@@ -981,31 +1075,108 @@
       restoreHomeShift(st);
     }
     cleanupFolderState(fv, st);
-    orig(false);
+  }
+
+  // ---------------- verify target classes ----------------
+
+  if (!cls("SBFloatyFolderView") || !cls("SBFloatyFolderController") || !cls("SBFolderController")) {
+    log("SBFloatyFolder classes not found on this iOS version - skipping");
+    return;
+  }
+
+  // ---------------- install 100% block-free hooks ----------------
+
+  const setNoFade = always("SBFolderController", "_homescreenAndDockShouldFade", 0);
+
+  // Skip stock zoom-blur animator for Root & Dock folders (no @? block arg!)
+  hook("SBFolderController", "nestingViewController:animationControllerForOperation:onViewController:animated:", (self, orig, nvc, op, vc, animated) => {
+    if (tweakOn && isClassicTargetController(vc)) {
+      if (op === 1) {
+        preparePendingOpen(self, vc);
+        after(0.04, () => {
+          if (pendingOpen && sameObj(pendingOpen.innerFC, vc)) {
+            const fv = responds(vc, "folderView") ? tryCall(() => vc.folderView(), null)
+              : (responds(vc, "contentView") ? tryCall(() => vc.contentView(), null) : null);
+            if (fv) openClassicFolder(fv, vc, self, true);
+          }
+        });
+      }
+      return null;
+    }
+    return orig();
   });
 
-  hook("SBFolderController", "popNestedViewControllerAnimated:withCompletion:", (self, orig, animated, completion) => {
-    const inner = responds(self, "innerFolderController") ? self.innerFolderController() : null;
-    orig();
-    if (inner && !sameObj(inner, responds(self, "innerFolderController") ? self.innerFolderController() : null)) {
-      const fv = responds(inner, "folderView") ? inner.folderView() : inner.contentView();
-      const st = stateFor(fv);
-      if (st && (st.isOpen || st.savedViews.length)) {
-        restoreHomeShift(st);
-        cleanupFolderState(fv, st);
-      }
+  hook("SBFolderController", "_innerFolderControllerWillBeginOpening:", (self, orig, innerFC) => {
+    if (tweakOn && isClassicTargetController(innerFC)) {
+      preparePendingOpen(self, innerFC);
     }
+    orig();
+  });
+
+  hook("SBFolderController", "_innerFolderControllerDidFinishOpening:", (self, orig, innerFC) => {
+    orig();
+    if (tweakOn && isClassicTargetController(innerFC)) {
+      const fv = responds(innerFC, "folderView") ? innerFC.folderView() : innerFC.contentView();
+      if (fv) openClassicFolder(fv, innerFC, self, true);
+    }
+  });
+
+  hook("SBFolderController", "folderControllerWillOpen:", (self, orig, fc) => {
+    if (tweakOn && isClassicTargetController(fc)) {
+      preparePendingOpen(self, fc);
+    }
+    orig();
+  });
+
+  hook("SBFolderController", "folderControllerDidOpen:", (self, orig, fc) => {
+    orig();
+    if (tweakOn && isClassicTargetController(fc)) {
+      const fv = responds(fc, "folderView") ? fc.folderView() : fc.contentView();
+      if (fv) openClassicFolder(fv, fc, self, true);
+    }
+  });
+
+  hook("SBFolderController", "_innerFolderControllerWillBeginClosing:", (self, orig, innerFC) => {
+    handleExternalClose(innerFC, true);
+    orig();
+  });
+
+  hook("SBFolderController", "_innerFolderControllerDidFinishClosing:", (self, orig, innerFC) => {
+    handleExternalClose(innerFC, false);
+    orig();
+  });
+
+  hook("SBFolderController", "folderControllerWillClose:", (self, orig, fc) => {
+    handleExternalClose(fc, true);
+    orig();
   });
 
   hook("SBFolderController", "folderControllerDidClose:", (self, orig, fc) => {
     orig();
-    if (fc) {
-      const fv = responds(fc, "folderView") ? fc.folderView() : (responds(fc, "contentView") ? fc.contentView() : null);
-      const st = stateFor(fv);
-      if (st && (st.isOpen || st.savedViews.length)) {
-        restoreHomeShift(st);
-        cleanupFolderState(fv, st);
+    handleExternalClose(fc, false);
+  });
+
+  // Target selector for dismissView's UITapGestureRecognizer (0-arg, zero blocks!)
+  hook("SBFolderController", "_closeFolder", (self, orig) => {
+    if (activeState && activeState.isOpen && sameObj(self, activeState.folderController)) {
+      if (responds(activeState.fv, "isEditing") && activeState.fv.isEditing()) {
+        const outer = activeState.outerFC;
+        if (outer && responds(outer, "folderControllerShouldEndEditing:")) {
+          outer.folderControllerShouldEndEditing_(self);
+          return;
+        }
       }
+      closeActiveFolder(true);
+      return;
+    }
+    orig();
+  });
+
+  // Block-free autoClose hook when user taps an app icon inside the open folder
+  hook("SBFolderController", "iconViewDidHandleTap:", (self, orig, iconView) => {
+    orig();
+    if (getAutoClose() && activeState && activeState.isOpen && sameObj(self, activeState.folderController)) {
+      after(0.15, () => closeActiveFolder(true));
     }
   });
 
@@ -1016,39 +1187,32 @@
     }
   });
 
-  hook("SBFolderController", "prepareToLaunchTappedIcon:completionHandler:", (self, orig, icon, handler) => {
-    orig();
-    if (getAutoClose() && activeState && activeState.isOpen) {
-      const floatyCls = cls("SBFloatyFolderController");
-      if (floatyCls && tryCall(() => self.isKindOfClass_(floatyCls), false)) {
-        after(0.15, () => closeActiveFolder(true));
-      }
-    }
-  });
-
-  // 2. SBFolderContainerView: suppress full-screen wallpaper blur/dim only for ClassicFolders
+  // Suppress full-screen blur on BOTH inner and outer SBFolderContainerView
   hook("SBFolderContainerView", "layoutSubviews", (self, orig) => {
     orig();
-    if (!states.size) return;
-    const fv = responds(self, "folderView") ? self.folderView() : null;
-    if (fv && stateFor(fv)) {
-      const bg = responds(self, "backgroundView") ? self.backgroundView() : null;
-      if (bg) {
-        bg.setAlpha_(0.0);
-        bg.setHidden_(true);
-      }
-    }
+    if (!activeState && !pendingOpen) return;
+    const bg = responds(self, "backgroundView") ? self.backgroundView() : null;
+    if (bg) suppressBackdropView(bg, activeState);
   });
 
-  // 3. SBFloatyFolderView: Modern mode layout, paging, editing & tap-outside hit test
-  // (Hooked directly on SBFloatyFolderView; class_replaceMethod keeps SBRootFolderView untouched!)
+  // Suppress SBFolderControllerBackgroundView directly if SpringBoard re-activates it
+  if (cls("SBFolderControllerBackgroundView")) {
+    hook("SBFolderControllerBackgroundView", "layoutSubviews", (self, orig) => {
+      orig();
+      if (activeState || pendingOpen) {
+        suppressBackdropView(self, activeState);
+      }
+    });
+  }
+
+  // SBFloatyFolderView hooks (all block-free; class_replaceMethod leaves SBRootFolderView untouched)
   hook("SBFloatyFolderView", "_layoutSubviews", (self, orig) => {
     let st = stateFor(self);
     if (!st && pendingOpen) {
       st = createStateFor(self);
       setupFolderViews(self, st);
     }
-    if (st) return; // Suppress stock square layout
+    if (st) return;
     orig();
   });
 
@@ -1078,7 +1242,7 @@
 
   hook("SBFloatyFolderView", "_iconListFrameForPageRect:atIndex:", (self, orig, pageRect, index) => {
     const st = stateFor(self);
-    if (st && st.viewsSetup) return pageRect;
+    if (st && st.viewsSetup) return [pageRect[0], pageRect[1], pageRect[2], FULL_LIST_H];
     return orig();
   });
 
@@ -1091,6 +1255,9 @@
     orig();
     const st = stateFor(self);
     if (!st || !st.viewsSetup) return;
+    if (!editing && st.titleLabel) {
+      st.titleLabel.setText_(tryCall(() => self.folder().displayName(), "") || "");
+    }
     const dur = animated ? 0.25 : 0.0;
     animate(dur, () => {
       layoutClassicFolder(self, st);
@@ -1105,8 +1272,7 @@
     }
     if (st.backdropView) st.backdropView.setAlpha_(alpha);
     if (st.borderLayer) st.borderLayer.setOpacity_(alpha);
-    if (st.titleField) st.titleField.setAlpha_(alpha);
-    if (st.fallbackLabel) st.fallbackLabel.setAlpha_(alpha);
+    if (st.titleLabel) st.titleLabel.setAlpha_(tryCall(() => self.isEditing(), false) ? 0.0 : alpha);
   });
 
   hook("SBFloatyFolderView", "fadeContentForMagnificationFraction:", (self, orig, frac) => {
@@ -1117,20 +1283,15 @@
     const a = 1.0 - frac;
     if (st.backdropView) st.backdropView.setAlpha_(a);
     if (st.borderLayer) st.borderLayer.setOpacity_(a);
-    if (st.titleField) st.titleField.setAlpha_(a);
-    if (st.fallbackLabel) st.fallbackLabel.setAlpha_(a);
+    if (st.titleLabel) st.titleLabel.setAlpha_(tryCall(() => self.isEditing(), false) ? 0.0 : a);
     if (st.containerView) st.containerView.setClipsToBounds_(frac === 0.0);
   });
 
   hook("SBFloatyFolderView", "locationCountsAsInsideFolder:", (self, orig, pt) => {
     const st = stateFor(self);
     if (st && st.containerView) {
-      let f = st.containerView.frame();
-      const sv = tryCall(() => st.containerView.superview(), null);
-      if (sv && !sameObj(sv, self)) {
-        f = self.convertRect_fromView_(f, sv);
-      }
-      const pad = 10.0;
+      const f = st.containerView.frame();
+      const pad = 8.0;
       return pt[0] >= f[0] - pad && pt[0] <= f[0] + f[2] + pad &&
              pt[1] >= f[1] - pad && pt[1] <= f[1] + f[3] + pad;
     }
@@ -1177,5 +1338,5 @@
     if (tweakOn) applyFolderGridLayout(true);
   });
 
-  log("ClassicFolders 3 Modern mode ready (cols=" + getColumns() + ", material=" + getMaterial() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.1 ready (cols=" + getColumns() + ", material=" + getMaterial() + ")");
 })();
