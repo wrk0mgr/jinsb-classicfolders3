@@ -143,3 +143,17 @@
 "The injection failed. Open jinsb to see the log." = "注入失败。请打开 jinsb 查看日志。";
 "iOS does not let jinsb run in the background. Open jinsb instead." = "iOS 不允许 jinsb 在后台运行。请直接打开 jinsb。";
 "Starts the tweaks without opening jinsb." = "无需打开 jinsb 即可启动插件。";
+"Folder style" = "文件夹材质";
+"Thin" = "轻薄毛玻璃";
+"Dark" = "深色毛玻璃";
+"Light" = "浅色毛玻璃";
+"Liquid Glass" = "液态玻璃";
+"Title color" = "标题颜色";
+"White" = "白色";
+"Black" = "黑色";
+"Columns per row" = "每行图标列数";
+"Dim icons behind folder" = "打开时压暗主屏图标";
+"Blur wallpaper when open" = "打开时模糊壁纸";
+"Auto close after launching app" = "打开应用后自动关闭文件夹";
+"Animation speed" = "动画时长倍率";
+"ClassicFolders 3 (Modern mode) adapted for jinsb on iOS 27. Settings apply immediately when opening a folder." = "适配 jinsb（iOS 27）的 ClassicFolders 3（Modern 模式）。所有设置在下次打开文件夹时立即生效。";

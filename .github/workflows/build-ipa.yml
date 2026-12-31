@@ -1,0 +1,83 @@
+name: Build jinsb (ClassicFolders3) IPA
+
+on:
+  workflow_dispatch:
+    inputs:
+      bundle_id:
+        description: 'Product Bundle Identifier'
+        required: false
+        default: 'com.34306.jinsb.cf3'
+  push:
+    branches: [ main, master ]
+    paths:
+      - 'tweak_sources/ClassicFolders3/**'
+      - 'jinsb/**'
+      - 'tools/**'
+      - '.github/workflows/build-ipa.yml'
+
+jobs:
+  build:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Inspect Xcode & SDK
+        run: |
+          xcodebuild -version
+          xcrun --sdk iphoneos --show-sdk-path
+          xcrun --sdk iphoneos --show-sdk-version
+
+      - name: Install Theos (for logos.pl)
+        run: |
+          git clone --depth 1 --recursive --shallow-submodules https://github.com/theos/theos.git "$HOME/theos"
+          test -f "$HOME/theos/bin/logos.pl"
+
+      - name: Compile ClassicFolders3 tweak into arm64e assembly
+        run: |
+          chmod +x tools/add_tweak.sh tools/make_unsigned_ipa.sh
+          THEOS="$HOME/theos" ./tools/add_tweak.sh tweak_sources/ClassicFolders3 ClassicFolders3
+          ls -la jinsb/Tweaks/ClassicFolders3
+
+      - name: Build inline default source
+        run: |
+          python3 tools/make_source.py source --inline jinsb/default_source.json
+
+      - name: Build jinsb.app (arm64e, unsigned)
+        env:
+          BID: ${{ github.event.inputs.bundle_id || 'com.34306.jinsb.cf3' }}
+        run: |
+          xcodebuild \
+            -project jinsb.xcodeproj \
+            -target jinsb \
+            -configuration Release \
+            -sdk iphoneos \
+            CONFIGURATION_BUILD_DIR="$PWD/build/Release-iphoneos" \
+            ARCHS=arm64e \
+            ONLY_ACTIVE_ARCH=NO \
+            IPHONEOS_DEPLOYMENT_TARGET=18.0 \
+            PRODUCT_BUNDLE_IDENTIFIER="$BID" \
+            DEVELOPMENT_TEAM="" \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package universal (arm64e + arm64e.x1) unsigned IPA
+        run: |
+          mkdir -p dist
+          ./tools/make_unsigned_ipa.sh \
+            build/Release-iphoneos/jinsb.app \
+            dist/jinsb-ClassicFolders3.ipa
+
+      - name: Upload IPA artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: jinsb-ClassicFolders3-ipa
+          path: dist/jinsb-ClassicFolders3.ipa
+
+      - name: Upload generated ClassicFolders3 assembly
+        uses: actions/upload-artifact@v4
+        with:
+          name: ClassicFolders3-arm64e-asm
+          path: jinsb/Tweaks/ClassicFolders3/

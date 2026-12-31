@@ -86,6 +86,16 @@ static NSDictionary<NSString *, NSArray<NSDictionary *> *> *Schema(void) {
             row(@"effect", @"Effect", PrefChoice, @"Cube", @{ @"options": jinsb_cylinder_options() }),
             NOTE(@"Swipe between home screen pages. The effect is recorded for your icon layout and recorded again when the layout changes; it stays until a respring. Effects by the authors of Cylinder and Cylinder Reborn."),
         ],
+        @"ClassicFolders3": @[
+            CH(@"material", @"Folder style", @"Automatic", @"Automatic", @"Thin", @"Dark", @"Light", @"Liquid Glass"),
+            CH(@"labelColor", @"Title color", @"Automatic", @"Automatic", @"White", @"Black"),
+            CH(@"columns", @"Columns per row", @"4", @"4", @"3"),
+            SW(@"dimIcons", @"Dim icons behind folder", YES),
+            SW(@"blurWallpaper", @"Blur wallpaper when open", NO),
+            SW(@"autoClose", @"Auto close after launching app", NO),
+            SL(@"speed", @"Animation speed", 1.0, 0.2, 2.0, 0.1),
+            NOTE(@"ClassicFolders 3 (Modern mode) adapted for jinsb on iOS 27. Settings apply immediately when opening a folder."),
+        ],
     }; });
     return schema;
 }
