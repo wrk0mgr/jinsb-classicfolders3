@@ -1,0 +1,62 @@
+{
+  "id": "com.cf3.classicfolders3",
+  "name": "ClassicFolders 3",
+  "version": "1.0.0",
+  "author": "CoolStar / Lizynz / jinsb port",
+  "section": "Home Screen",
+  "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): full-width frosted/glass folder drawer with directional notch and smooth Home Screen icon shifting.",
+  "prefs": [
+    {
+      "key": "material",
+      "title": "背景材质",
+      "kind": "choice",
+      "options": ["自动", "浅色", "深色", "轻薄", "液态玻璃"],
+      "default": "自动"
+    },
+    {
+      "key": "labelColor",
+      "title": "标题文字颜色",
+      "kind": "choice",
+      "options": ["自动", "白色", "黑色"],
+      "default": "自动"
+    },
+    {
+      "key": "columns",
+      "title": "每行列数",
+      "kind": "choice",
+      "options": ["3 列", "4 列"],
+      "default": "4 列"
+    },
+    {
+      "key": "dimIcons",
+      "title": "调暗主屏幕图标",
+      "kind": "switch",
+      "default": true
+    },
+    {
+      "key": "blurWallpaper",
+      "title": "轻微模糊背景",
+      "kind": "switch",
+      "default": false
+    },
+    {
+      "key": "autoClose",
+      "title": "打开应用后自动关闭",
+      "kind": "switch",
+      "default": false
+    },
+    {
+      "key": "speed",
+      "title": "动画速度倍率",
+      "kind": "slider",
+      "min": 0.5,
+      "max": 2.0,
+      "step": 0.1,
+      "default": 1.0
+    },
+    {
+      "title": "现代模式纯代码绘制，无需重新打包 jinsb；关闭插件开关即可即时恢复原生文件夹。",
+      "kind": "note"
+    }
+  ]
+}
