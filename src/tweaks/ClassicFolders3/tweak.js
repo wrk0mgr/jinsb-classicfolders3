@@ -1,25 +1,29 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.2)
-// Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 Liquid Glass & low-latency jinsb IPC:
-//   - Native continuous squircle UIVisualEffectView (no broken layer.mask square box on UIGlassEffect).
-//   - Natural expanding unfold/collapse animation (keeps all 4 corners smoothly rounded at every frame).
-//   - Lean 16 block-free hooks + cached SpringBoard references (eliminates open/close stutter).
-//   - Full 4-row SBIconListView height clipped by scrollView (100% native icon size & spacing).
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.3)
+// Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
+//   - Defaults to Apple's native iOS 27 Liquid Glass folder style (reuses SpringBoard's native
+//     SBFloatyFolderBackgroundClipView / _newPageBackgroundView, with UIGlassEffectStyleClear fallback).
+//   - Fixes bottom-row icon label legibility shadow clipping by matching SBIconListView's exact
+//     row stride (94pt) and extending scrollView cleanly to the bottom of the glass card.
+//   - Harmonious iOS 27 squircle proportions aligned with Home Screen icons & widgets; optional notch.
+//   - Lean 16 block-free hooks + cached SpringBoard references (0 block hooks, zero open/close stutter).
 
 (function () {
   "use strict";
 
-  const ARROW_H = 10.0;
+  const ARROW_H_ON = 10.0;
   const ARROW_W = 24.0;
-  const CORNER_R = 24.0;
-  const TITLE_H = 38.0;
-  const BOTTOM_PAD = 12.0;
-  const DOTS_H = 20.0;
+  const TITLE_H = 44.0;
+  const DOTS_H = 22.0;
   const GRID_ROWS = 4;
-  const ROW_H = 94.0;
-  const TOP_INSET = 6.0;
-  const BOTTOM_INSET = 10.0;
-  const SIDE_INSET = 18.0;
-  const FULL_LIST_H = TOP_INSET + GRID_ROWS * ROW_H + BOTTOM_INSET; // 392pt
+  const ICON_H = 61.0;
+  const ROW_STRIDE = 94.0;
+  const TOP_INSET = 4.0;
+  const BOTTOM_INSET = 32.0;
+  const SIDE_INSET = 14.0;
+  // Exact 4-row height so SBIconListView computes stride = (379 - 4 - 32 - 61) / 3 = 94.0pt
+  const FULL_LIST_H = TOP_INSET + (GRID_ROWS - 1) * ROW_STRIDE + ICON_H + BOTTOM_INSET; // 379pt
+  // Extra vertical room below last row's text (~80pt from row top) so _UILegibilityView shadow never clips
+  const LABEL_TAIL_CLEARANCE = 14.0;
 
   const CF3_TAG_BASE = 848640; // 0xCF300
   let nextTag = CF3_TAG_BASE;
@@ -29,6 +33,7 @@
   let pendingOpen = null;
   let suppressLayout = false;
   let tweakOn = true;
+  let loggedNativeProbe = false;
 
   // Cached SpringBoard classes & long-lived views (avoids repeated IPC on every folder tap)
   const C = {
@@ -55,6 +60,7 @@
   let cachedDockView = null;
   let cachedAccessoryView = null;
   let cachedHomeBackdrops = [];
+  let cachedCornerR = 0.0;
 
   // Saved stock SBIconLocationFolder grid configuration
   let configuredGridCfg = null;
@@ -69,6 +75,11 @@
 
   function responds(obj, sel) {
     return !!(obj && tryCall(() => obj.respondsToSelector_(sel), false));
+  }
+
+  function className(obj) {
+    if (!obj) return "";
+    return tryCall(() => String(obj.class()), "");
   }
 
   function toArr(x) {
@@ -120,7 +131,11 @@
 
   function getMaterial() {
     const v = pref("material");
-    return (typeof v === "string" && v.length) ? v : "自动";
+    if (typeof v !== "string" || !v.length) return "液态玻璃";
+    // Migrate legacy v1.0.0–1.0.2 values seamlessly
+    if (v === "自动") return "液态玻璃";
+    if (v === "轻薄") return "通透玻璃";
+    return v;
   }
 
   function getLabelColorPref() {
@@ -132,6 +147,10 @@
     const v = pref("columns");
     if (typeof v === "string" && v.indexOf("3") === 0) return 3;
     return 4;
+  }
+
+  function getShowArrow() {
+    return !!pref("showArrow");
   }
 
   function getDimIcons() {
@@ -155,8 +174,23 @@
 
   // ---------------- cached SpringBoardHome accessors ----------------
 
+  function getCornerRadius() {
+    if (cachedCornerR > 1.0) return cachedCornerR;
+    let r = 30.0;
+    if (C.SBFloatyFolderView && responds(C.SBFloatyFolderView, "defaultCornerRadius")) {
+      const stockR = tryCall(() => Number(C.SBFloatyFolderView.defaultCornerRadius()), 0);
+      if (Number.isFinite(stockR) && stockR >= 20.0 && stockR <= 48.0) {
+        // Harmonize with Home Screen widgets (~28pt) and stock folders (~34-38pt)
+        r = Math.max(28.0, Math.min(34.0, stockR));
+      }
+    }
+    cachedCornerR = r;
+    return r;
+  }
+
   function warmCaches() {
     tryCall(() => {
+      getCornerRadius();
       if (!cachedIM && C.SBIconController) {
         const ic = C.SBIconController.sharedInstance();
         if (ic && responds(ic, "iconManager")) cachedIM = ic.iconManager();
@@ -270,19 +304,143 @@
     });
   }
 
-  // ---------------- Modern Mode native squircle visuals ----------------
+  // ---------------- Native iOS 27 Liquid Glass & material helpers ----------------
 
-  function makeVisualEffect(material) {
-    if (material === "液态玻璃" && C.UIGlassEffect) {
-      const eff = tryCall(() => C.UIGlassEffect.alloc().init(), null);
+  function applyRoundedCorners(v, radius) {
+    if (!v) return;
+    tryCall(() => {
+      v.setClipsToBounds_(true);
+      if (responds(v, "setCornerRadius:")) v.setCornerRadius_(radius);
+      const layer = v.layer();
+      if (layer) {
+        layer.setCornerRadius_(radius);
+        if (responds(layer, "setCornerCurve:")) layer.setCornerCurve_("continuous");
+      }
+      if (responds(v, "_setContinuousCornerRadius:")) v._setContinuousCornerRadius_(radius);
+    });
+  }
+
+  function makeGlassEffect(style) {
+    if (!C.UIGlassEffect) return null;
+    if (responds(C.UIGlassEffect, "effectWithStyle:")) {
+      const eff = tryCall(() => C.UIGlassEffect.effectWithStyle_(style), null);
       if (eff) return eff;
     }
-    // UIBlurEffectStyle: 7=SystemThinMaterial, 8=SystemMaterial, 13=SystemMaterialLight, 18=SystemMaterialDark
+    return tryCall(() => C.UIGlassEffect.alloc().init(), null);
+  }
+
+  function makeVisualEffect(material) {
+    if (material === "液态玻璃" || material === "通透玻璃") {
+      // UIGlassEffectStyleClear (1): crystal-clear refractive Liquid Glass matching iOS 27 widgets/folders
+      const clearGlass = makeGlassEffect(1);
+      if (clearGlass) return clearGlass;
+    }
+    if (material === "磨砂玻璃") {
+      // UIGlassEffectStyleRegular (0): richer frosted Liquid Glass
+      const regGlass = makeGlassEffect(0);
+      if (regGlass) return regGlass;
+    }
+    // UIBlurEffectStyle: 8=SystemMaterial, 13=SystemMaterialLight, 18=SystemMaterialDark
     let blurStyle = 8;
-    if (material === "轻薄") blurStyle = 7;
-    else if (material === "浅色") blurStyle = 13;
+    if (material === "浅色") blurStyle = 13;
     else if (material === "深色") blurStyle = 18;
     return C.UIBlurEffect.effectWithStyle_(blurStyle);
+  }
+
+  function viewHasRenderedMaterial(v, depth) {
+    if (!v || depth > 3) return false;
+    const hidden = tryCall(() => !!v.isHidden(), true);
+    const alpha = tryCall(() => Number(v.alpha()), 0.0);
+    if (hidden || alpha < 0.05) return false;
+
+    if (responds(v, "sbh_hasGlass") && tryCall(() => !!v.sbh_hasGlass(), false)) return true;
+
+    const cn = className(v);
+    if (
+      cn.indexOf("VisualEffect") !== -1 ||
+      cn.indexOf("MaterialView") !== -1 ||
+      (depth > 0 && (cn.indexOf("Glass") !== -1 || cn.indexOf("Backdrop") !== -1))
+    ) {
+      return true;
+    }
+
+    const subs = toArr(tryCall(() => v.subviews(), null));
+    for (let i = 0; i < subs.length && i < 12; i++) {
+      if (viewHasRenderedMaterial(subs[i], depth + 1)) return true;
+    }
+    return false;
+  }
+
+  function prepareNativeFolderGlass(fv, scrollView) {
+    let candidate = null;
+    let innerBg = null;
+    let source = "none";
+
+    // Ensure SpringBoard's native folder background alpha is active
+    if (responds(fv, "setBackgroundAlpha:")) tryCall(() => fv.setBackgroundAlpha_(1.0));
+
+    // 1. Prefer SBFloatyFolderView's live _scrollClipView (SBFloatyFolderBackgroundClipView)
+    const clip = tryCall(() => fv.valueForKey_("_scrollClipView"), null);
+    if (clip) {
+      // Detach scrollView first if it is still inside clip so clip only holds its background
+      if (scrollView && sameObj(tryCall(() => scrollView.superview(), null), clip)) {
+        tryCall(() => scrollView.removeFromSuperview());
+      }
+      tryCall(() => {
+        clip.setHidden_(false);
+        clip.setAlpha_(1.0);
+        clip.setTransform_([1, 0, 0, 1, 0, 0]);
+        clip.setFrame_([0, 0, 360, 220]);
+        if (responds(clip, "backgroundView")) {
+          const bg = clip.backgroundView();
+          if (bg) {
+            innerBg = bg;
+            bg.setHidden_(false);
+            bg.setAlpha_(1.0);
+            bg.setAutoresizingMask_(18);
+            bg.setFrame_([0, 0, 360, 220]);
+            bg.setNeedsLayout();
+            bg.layoutIfNeeded();
+          }
+        }
+        clip.setNeedsLayout();
+        clip.layoutIfNeeded();
+      });
+      if (viewHasRenderedMaterial(clip, 0)) {
+        candidate = clip;
+        source = "scrollClipView";
+      } else {
+        // Hide unused stock clip so it never leaks behind our card
+        tryCall(() => { clip.setHidden_(true); clip.setAlpha_(0.0); });
+      }
+    }
+
+    // 2. Fallback: ask SBFloatyFolderView to vend a fresh native page background view
+    if (!candidate && responds(fv, "_newPageBackgroundView")) {
+      const pageBg = tryCall(() => fv._newPageBackgroundView(), null);
+      if (pageBg) {
+        tryCall(() => {
+          pageBg.setHidden_(false);
+          pageBg.setAlpha_(1.0);
+          pageBg.setFrame_([0, 0, 360, 220]);
+          pageBg.setNeedsLayout();
+          pageBg.layoutIfNeeded();
+        });
+        if (viewHasRenderedMaterial(pageBg, 0)) {
+          candidate = pageBg;
+          innerBg = null;
+          source = "newPageBackgroundView";
+        }
+      }
+    }
+
+    if (!loggedNativeProbe) {
+      loggedNativeProbe = true;
+      const clipSubs = clip ? toArr(tryCall(() => clip.subviews(), null)).map(s => className(s)).join(",") : "nil";
+      log("native glass:", source, "clip=" + className(clip), "inner=" + className(innerBg), "subs=[" + clipSubs + "]", "R=" + getCornerRadius());
+    }
+
+    return { view: candidate, innerBg: innerBg, source: source };
   }
 
   function isLightTitle(labelPref, material) {
@@ -298,34 +456,32 @@
   function makeNotchFillColor(material) {
     if (material === "浅色") return C.UIColor.colorWithWhite_alpha_(0.96, 0.72);
     if (material === "深色") return C.UIColor.colorWithWhite_alpha_(0.12, 0.65);
-    if (material === "液态玻璃") return C.UIColor.colorWithWhite_alpha_(1.0, 0.30);
-    return C.UIColor.colorWithWhite_alpha_(0.95, 0.42);
+    if (material === "液态玻璃" || material === "通透玻璃") return C.UIColor.colorWithWhite_alpha_(1.0, 0.22);
+    return C.UIColor.colorWithWhite_alpha_(0.95, 0.36);
   }
 
   function makeBorderColor(material) {
     if (material === "浅色") return C.UIColor.colorWithWhite_alpha_(0.0, 0.12);
-    return C.UIColor.colorWithWhite_alpha_(1.0, 0.24);
+    return C.UIColor.colorWithWhite_alpha_(1.0, 0.22);
   }
 
-  // Clean vector rounded-tip pointer triangle (no square bounding box!)
   function buildNotchPath(arrowCenterX, panelW, panelH, flipped) {
+    const cornerR = getCornerRadius();
     const halfW = ARROW_W * 0.5;
-    const minAX = CORNER_R + halfW + 2.0;
-    const maxAX = panelW - CORNER_R - halfW - 2.0;
+    const minAX = cornerR + halfW + 2.0;
+    const maxAX = panelW - cornerR - halfW - 2.0;
     const ax = maxAX > minAX ? Math.max(minAX, Math.min(maxAX, arrowCenterX)) : panelW * 0.5;
 
     const p = C.UIBezierPath.bezierPath();
     if (!flipped) {
-      // Sits cleanly atop backdropView (y = 1..ARROW_H+1) pointing UP
-      const base = ARROW_H + 1.0;
+      const base = ARROW_H_ON + 1.0;
       p.moveToPoint_([ax - halfW, base]);
       p.addLineToPoint_([ax - 2.2, 2.2]);
       p.addQuadCurveToPoint_controlPoint_([ax + 2.2, 2.2], [ax, 0.5]);
       p.addLineToPoint_([ax + halfW, base]);
       p.closePath();
     } else {
-      // Sits cleanly beneath backdropView pointing DOWN
-      const base = panelH - ARROW_H - 1.0;
+      const base = panelH - ARROW_H_ON - 1.0;
       p.moveToPoint_([ax - halfW, base]);
       p.addLineToPoint_([ax - 2.2, panelH - 2.2]);
       p.addQuadCurveToPoint_controlPoint_([ax + 2.2, panelH - 2.2], [ax, panelH - 0.5]);
@@ -336,7 +492,12 @@
   }
 
   function updateNotchPath(st, panelW, panelH, arrowCenterX, flipped) {
-    if (!st.arrowLayer || panelW < 60.0 || panelH < 40.0) return;
+    if (!st.arrowLayer) return;
+    if (!st.showArrow || panelW < 60.0 || panelH < 40.0) {
+      st.arrowLayer.setHidden_(true);
+      return;
+    }
+    st.arrowLayer.setHidden_(false);
     if (Math.abs(st.lastPanelW - panelW) < 0.5 &&
         Math.abs(st.lastPanelH - panelH) < 0.5 &&
         Math.abs(st.lastArrowX - arrowCenterX) < 0.5 &&
@@ -372,6 +533,8 @@
       isClosing: false,
       isInDock: false,
       viewsSetup: false,
+      showArrow: false,
+      useNativeBackdrop: false,
       magnificationFraction: 0.0,
       originIconRect: [device.width * 0.5 - 30, 200, 60, 60],
       wantedFrame: [0, 0, 0, 0],
@@ -389,6 +552,9 @@
       dismissView: null,
       tapRecognizer: null,
       containerView: null,
+      nativeBackdropView: null,
+      nativeBgInner: null,
+      effectBackdropView: null,
       backdropView: null,
       arrowLayer: null,
       titleLabel: null,
@@ -431,10 +597,13 @@
     st.hiddenBackdrops = [];
   }
 
-  // Fast O(1) stock chrome suppression — zero full-window scans!
+  // Fast O(1) stock chrome suppression — preserves _scrollClipView if we adopted it as native glass
   function hideStockChromeFast(fv, st) {
     const clip = tryCall(() => fv.valueForKey_("_scrollClipView"), null);
-    if (clip) { clip.setHidden_(true); clip.setAlpha_(0.0); }
+    if (clip && (!st || !sameObj(clip, st.nativeBackdropView))) {
+      clip.setHidden_(true);
+      clip.setAlpha_(0.0);
+    }
 
     const scaling = responds(fv, "scalingView") ? tryCall(() => fv.scalingView(), null) : null;
     if (scaling && !sameObj(scaling, fv)) {
@@ -458,6 +627,14 @@
     }
   }
 
+  function setBackdropFrame(st, frame) {
+    if (!st || !st.backdropView) return;
+    st.backdropView.setFrame_(frame);
+    if (st.useNativeBackdrop && st.nativeBgInner && !sameObj(st.nativeBgInner, st.backdropView)) {
+      tryCall(() => st.nativeBgInner.setFrame_([0.0, 0.0, frame[2], frame[3]]));
+    }
+  }
+
   function setupFolderViews(fv, st) {
     if (st.viewsSetup) return;
     st.viewsSetup = true;
@@ -466,6 +643,7 @@
     const bw = (bounds && bounds[2] > 1) ? bounds[2] : device.width;
     const bh = (bounds && bounds[3] > 1) ? bounds[3] : device.height;
     const material = getMaterial();
+    const cornerR = getCornerRadius();
 
     // Full-screen invisible hit-catcher below containerView (blocks touch leak to Home Screen)
     const dismissView = C.UIView.alloc().initWithFrame_([0, 0, bw, bh]);
@@ -475,30 +653,41 @@
     st.dismissView = dismissView;
     fv.addSubview_(dismissView);
 
-    // Unclipped outer container holds backdropView (rounded squircle) + arrowLayer + content
+    // Outer container holds active backdrop (rounded continuous squircle) + optional notch + content
     const containerView = C.UIView.alloc().initWithFrame_([0, 0, 0, 0]);
     containerView.setClipsToBounds_(false);
     containerView.setBackgroundColor_(C.UIColor.clearColor());
     st.containerView = containerView;
 
-    // Native continuous-squircle UIVisualEffectView (NO layer.mask — renders authentic iOS 27 Liquid Glass!)
-    const backdropView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
-    backdropView.setClipsToBounds_(true);
-    const bLayer = backdropView.layer();
-    bLayer.setCornerRadius_(CORNER_R);
-    if (responds(bLayer, "setCornerCurve:")) bLayer.setCornerCurve_("continuous");
-    if (responds(backdropView, "_setContinuousCornerRadius:")) backdropView._setContinuousCornerRadius_(CORNER_R);
-    st.backdropView = backdropView;
-    containerView.addSubview_(backdropView);
+    const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
 
-    // Clean vector pointer notch tucked against backdropView edge
+    // 1. Adopt SpringBoard's native iOS 27 Liquid Glass folder view if available
+    const nativeGlass = prepareNativeFolderGlass(fv, scrollView);
+    if (nativeGlass.view) {
+      applyRoundedCorners(nativeGlass.view, cornerR);
+      if (nativeGlass.innerBg) applyRoundedCorners(nativeGlass.innerBg, cornerR);
+      nativeGlass.view.setUserInteractionEnabled_(false);
+      st.nativeBackdropView = nativeGlass.view;
+      st.nativeBgInner = nativeGlass.innerBg;
+      containerView.addSubview_(nativeGlass.view);
+    }
+
+    // 2. Also keep a native continuous-squircle UIVisualEffectView for Clear/Frosted/Light/Dark modes
+    const effectBackdrop = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
+    applyRoundedCorners(effectBackdrop, cornerR);
+    effectBackdrop.setUserInteractionEnabled_(false);
+    st.effectBackdropView = effectBackdrop;
+    containerView.addSubview_(effectBackdrop);
+
+    // Optional vector pointer notch (disabled by default for pure iOS 27 Liquid Glass harmony)
     const arrowLayer = C.CAShapeLayer.layer();
     arrowLayer.setFillColor_(makeNotchFillColor(material).CGColor());
+    arrowLayer.setHidden_(true);
     containerView.layer().addSublayer_(arrowLayer);
     st.arrowLayer = arrowLayer;
 
-    // Dedicated left-aligned UILabel for folder title
-    const titleFont = C.UIFont.systemFontOfSize_weight_(20.0, 0.3);
+    // Clean left-aligned folder title label
+    const titleFont = C.UIFont.systemFontOfSize_weight_(19.0, 0.25);
     const titleLabel = C.UILabel.alloc().initWithFrame_([0, 0, 0, 0]);
     const folderName = tryCall(() => fv.folder().displayName(), "") || "";
     titleLabel.setText_(folderName);
@@ -520,13 +709,17 @@
       st.titleField = titleField;
     }
 
-    applyLiveStyleToState(st);
-
-    const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
     if (scrollView) {
       scrollView.setClipsToBounds_(true);
       scrollView.setShowsHorizontalScrollIndicator_(false);
       scrollView.setTransform_([1, 0, 0, 1, 0, 0]);
+      // Round bottom corners of scrollView so horizontal page swipes hug the glass squircle cleanly
+      const sLayer = scrollView.layer();
+      if (sLayer && responds(sLayer, "setMaskedCorners:")) {
+        sLayer.setCornerRadius_(cornerR);
+        sLayer.setMaskedCorners_(12); // bottom-left (4) | bottom-right (8)
+        if (responds(sLayer, "setCornerCurve:")) sLayer.setCornerCurve_("continuous");
+      }
       containerView.addSubview_(scrollView);
       st.scrollView = scrollView;
     }
@@ -536,6 +729,8 @@
       containerView.addSubview_(pageControl);
       st.pageControl = pageControl;
     }
+
+    applyLiveStyleToState(st);
 
     fv.addSubview_(containerView);
     hideStockChromeFast(fv, st);
@@ -558,24 +753,38 @@
     const labelPref = getLabelColorPref();
     const lightText = isLightTitle(labelPref, material);
     const titleColor = makeTitleColor(labelPref, material);
+    const useNative = (material === "液态玻璃") && !!st.nativeBackdropView;
+    st.useNativeBackdrop = useNative;
+    st.showArrow = getShowArrow();
 
-    if (st.backdropView) {
-      st.backdropView.setEffect_(makeVisualEffect(material));
-      const bLayer = st.backdropView.layer();
-      if (material === "液态玻璃") {
-        // Liquid Glass renders its own specular rim natively
-        bLayer.setBorderWidth_(0.0);
-      } else {
-        bLayer.setBorderWidth_(0.5);
-        bLayer.setBorderColor_(makeBorderColor(material).CGColor());
+    if (st.nativeBackdropView) {
+      st.nativeBackdropView.setHidden_(!useNative);
+      if (useNative) st.nativeBackdropView.setAlpha_(st.isOpen ? 1.0 : 0.0);
+    }
+    if (st.effectBackdropView) {
+      st.effectBackdropView.setHidden_(useNative);
+      if (!useNative) {
+        st.effectBackdropView.setEffect_(makeVisualEffect(material));
+        const bLayer = st.effectBackdropView.layer();
+        if (material === "液态玻璃" || material === "通透玻璃" || material === "磨砂玻璃") {
+          // Liquid Glass renders its own specular rim natively
+          bLayer.setBorderWidth_(0.0);
+        } else {
+          bLayer.setBorderWidth_(0.5);
+          bLayer.setBorderColor_(makeBorderColor(material).CGColor());
+        }
+        st.effectBackdropView.setAlpha_(st.isOpen ? 1.0 : 0.0);
       }
     }
+    st.backdropView = useNative ? st.nativeBackdropView : st.effectBackdropView;
+
     if (st.arrowLayer) {
       st.arrowLayer.setFillColor_(makeNotchFillColor(material).CGColor());
+      st.arrowLayer.setHidden_(!st.showArrow);
     }
     if (st.titleLabel) {
       st.titleLabel.setTextColor_(titleColor);
-      st.titleLabel.setShadowColor_(lightText ? C.UIColor.colorWithWhite_alpha_(0.0, 0.25) : C.UIColor.clearColor());
+      st.titleLabel.setShadowColor_(lightText ? C.UIColor.colorWithWhite_alpha_(0.0, 0.18) : C.UIColor.clearColor());
       st.titleLabel.setShadowOffset_([0.0, 0.5]);
     }
     if (st.titleField) {
@@ -612,15 +821,19 @@
       }
     }
 
+    const showArrow = getShowArrow();
+    const arrowH = showArrow ? ARROW_H_ON : 0.0;
     const showDots = lists.length > 1;
-    const hMargin = bw > 500.0 ? 40.0 : 12.0;
+    // 16pt horizontal margin + 14pt SIDE_INSET = 30pt icon edge (aligns pixel-for-pixel with Home Screen icons)
+    const hMargin = bw > 500.0 ? 40.0 : 16.0;
     const panelW = bw - hMargin * 2.0;
     const dotsH = showDots ? DOTS_H : 0.0;
-    const scrollVisibleH = TOP_INSET + maxRows * ROW_H + (maxRows === GRID_ROWS ? BOTTOM_INSET : 4.0);
-    let panelH = ARROW_H + TITLE_H + scrollVisibleH + dotsH + BOTTOM_PAD;
+    // Generous unclipped height below bottom row labels so _UILegibilityView shadow fades completely to 0
+    const scrollVisibleH = TOP_INSET + maxRows * ROW_STRIDE + LABEL_TAIL_CLEARANCE;
+    let panelH = arrowH + TITLE_H + scrollVisibleH + dotsH;
 
     const safe = tryCall(() => fv.safeAreaInsets(), [59, 0, 34, 0]) || [59, 0, 34, 0];
-    const maxAllowedH = bh - safe[0] - safe[2] - 120.0;
+    const maxAllowedH = bh - safe[0] - safe[2] - 116.0;
     if (maxAllowedH > 180.0 && panelH > maxAllowedH) panelH = maxAllowedH;
 
     let yPos = 0.0;
@@ -628,10 +841,10 @@
     const origR = st.originIconRect;
     if (st.isInDock) {
       const dockTop = cachedDockView ? cachedDockView.frame()[1] : (bh - safe[2] - 96.0);
-      yPos = dockTop - panelH - 4.0;
+      yPos = dockTop - panelH - 8.0;
       if (yPos < safe[0] + 8.0) yPos = safe[0] + 8.0;
     } else {
-      yPos = origR[1] + origR[3] + 6.0;
+      yPos = origR[1] + origR[3] + (showArrow ? 4.0 : 8.0);
       if (yPos < safe[0] + 60.0) yPos = safe[0] + 60.0;
       const bottomLimit = bh - safe[2] - 16.0;
       if (yPos + panelH > bottomLimit) {
@@ -639,7 +852,7 @@
       }
     }
 
-    return { bw, bh, hMargin, panelW, panelH, yPos, yShift, lists, showDots, dotsH, editing };
+    return { bw, bh, hMargin, panelW, panelH, arrowH, showArrow, yPos, yShift, lists, showDots, dotsH, editing };
   }
 
   function layoutClassicFolder(fv, st) {
@@ -649,12 +862,14 @@
     st.wantedFrame = [m.hMargin, m.yPos, m.panelW, m.panelH];
     st.yShift = m.yShift;
     st.openFrame = [m.hMargin, m.yPos + m.yShift, m.panelW, m.panelH];
-    st.scrollH = Math.max(60.0, m.panelH - ARROW_H - TITLE_H - m.dotsH - BOTTOM_PAD);
+    st.arrowH = m.arrowH;
+    st.showArrow = m.showArrow;
+    st.scrollH = Math.max(80.0, m.panelH - m.arrowH - TITLE_H - m.dotsH);
     st.showDots = m.showDots;
     st.editing = m.editing;
 
-    const bodyTop = st.isInDock ? 0.0 : ARROW_H;
-    const bodyH = m.panelH - ARROW_H;
+    const bodyTop = st.isInDock ? 0.0 : m.arrowH;
+    const bodyH = m.panelH - m.arrowH;
 
     st.containerView.setFrame_(st.isOpen ? st.openFrame : st.wantedFrame);
     fv.bringSubviewToFront_(st.containerView);
@@ -663,14 +878,14 @@
     updateNotchPath(st, m.panelW, m.panelH, arrowX, st.isInDock);
 
     if (st.isOpen) {
-      st.backdropView.setFrame_([0.0, bodyTop, m.panelW, bodyH]);
+      setBackdropFrame(st, [0.0, bodyTop, m.panelW, bodyH]);
       st.backdropView.setAlpha_(1.0);
-      if (st.arrowLayer) st.arrowLayer.setOpacity_(1.0);
+      if (st.arrowLayer && st.showArrow) st.arrowLayer.setOpacity_(1.0);
     } else {
-      // Collapsed pill state anchored at the icon edge — all 4 corners stay smoothly rounded during unfold!
-      const collapsedH = 14.0;
+      // Smoothly rounded collapsed pill anchored at icon edge (never squishes corner curvature)
+      const collapsedH = Math.min(bodyH, 44.0);
       const collapsedY = st.isInDock ? (bodyH - collapsedH) : bodyTop;
-      st.backdropView.setFrame_([0.0, collapsedY, m.panelW, collapsedH]);
+      setBackdropFrame(st, [0.0, collapsedY, m.panelW, collapsedH]);
       st.backdropView.setAlpha_(0.0);
       if (st.arrowLayer) st.arrowLayer.setOpacity_(0.0);
     }
@@ -679,19 +894,23 @@
     const contentShiftY = st.isOpen ? 0.0 : (st.isInDock ? 10.0 : -10.0);
 
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 10.0 + contentShiftY, m.panelW - 40.0, 26.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 13.0 + contentShiftY, m.panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(m.editing ? 0.0 : contentAlpha);
     }
     if (st.titleField) {
       st.titleField.setHidden_(!m.editing);
       st.titleField.setAlpha_(m.editing ? contentAlpha : 0.0);
-      st.titleField.setFrame_([12.0, bodyTop + 4.0, m.panelW - 24.0, 36.0]);
+      st.titleField.setFrame_([14.0, bodyTop + 6.0, m.panelW - 28.0, 36.0]);
     }
 
     const scrollView = st.scrollView;
     if (scrollView) {
       const scrollTop = bodyTop + TITLE_H;
       const scrollH = st.scrollH;
+      const sLayer = scrollView.layer();
+      if (sLayer && responds(sLayer, "setMaskedCorners:")) {
+        sLayer.setCornerRadius_(m.showDots ? 0.0 : getCornerRadius());
+      }
       scrollView.setFrame_([0.0, scrollTop + contentShiftY, m.panelW, scrollH]);
       scrollView.setAlpha_(contentAlpha);
       scrollView.setContentSize_([m.panelW * Math.max(1, m.lists.length), scrollH]);
@@ -704,6 +923,7 @@
           if (responds(lv, "setIconContentScale:")) {
             tryCall(() => { if (Math.abs(lv.iconContentScale() - 1.0) > 0.01) lv.setIconContentScale_(1.0); });
           }
+          lv.setClipsToBounds_(false);
           lv.setTransform_([1, 0, 0, 1, 0, 0]);
           if (!rectEqual(lv.frame(), lf)) lv.setFrame_(lf);
           if (responds(lv, "setIconsNeedLayout")) lv.setIconsNeedLayout();
@@ -716,7 +936,7 @@
     if (pc) {
       pc.setHidden_(!m.showDots);
       if (m.showDots) {
-        const pcY = m.panelH - (st.isInDock ? ARROW_H : 0.0) - BOTTOM_PAD - DOTS_H + 2.0;
+        const pcY = bodyTop + bodyH - DOTS_H - 2.0;
         pc.setFrame_([0.0, pcY, m.panelW, DOTS_H]);
         pc.setAlpha_(contentAlpha);
       }
@@ -727,16 +947,17 @@
   function applyExpandedVisuals(st) {
     const panelW = st.openFrame[2];
     const panelH = st.openFrame[3];
-    const bodyTop = st.isInDock ? 0.0 : ARROW_H;
-    const bodyH = panelH - ARROW_H;
+    const arrowH = st.arrowH || 0.0;
+    const bodyTop = st.isInDock ? 0.0 : arrowH;
+    const bodyH = panelH - arrowH;
     if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.openFrame);
     if (st.backdropView) {
-      st.backdropView.setFrame_([0.0, bodyTop, panelW, bodyH]);
+      setBackdropFrame(st, [0.0, bodyTop, panelW, bodyH]);
       st.backdropView.setAlpha_(1.0);
     }
-    if (st.arrowLayer) st.arrowLayer.setOpacity_(1.0);
+    if (st.arrowLayer && st.showArrow) st.arrowLayer.setOpacity_(1.0);
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 10.0, panelW - 40.0, 26.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 13.0, panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(st.editing ? 0.0 : 1.0);
     }
     if (st.scrollView) {
@@ -747,24 +968,25 @@
     if (st.wallBlurView) st.wallBlurView.setAlpha_(0.85);
   }
 
-  // Fast close-only animation update (zero layout queries!)
+  // Fast close-only animation target (zero layout queries!)
   function applyCollapsedVisuals(st) {
     const panelW = st.openFrame[2];
     const panelH = st.openFrame[3];
-    const bodyTop = st.isInDock ? 0.0 : ARROW_H;
-    const bodyH = panelH - ARROW_H;
-    const collapsedH = 14.0;
+    const arrowH = st.arrowH || 0.0;
+    const bodyTop = st.isInDock ? 0.0 : arrowH;
+    const bodyH = panelH - arrowH;
+    const collapsedH = Math.min(bodyH, 44.0);
     const collapsedY = st.isInDock ? (bodyH - collapsedH) : bodyTop;
     const shiftY = st.isInDock ? 10.0 : -10.0;
 
     if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.wantedFrame);
     if (st.backdropView) {
-      st.backdropView.setFrame_([0.0, collapsedY, panelW, collapsedH]);
+      setBackdropFrame(st, [0.0, collapsedY, panelW, collapsedH]);
       st.backdropView.setAlpha_(0.0);
     }
     if (st.arrowLayer) st.arrowLayer.setOpacity_(0.0);
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 10.0 + shiftY, panelW - 40.0, 26.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 13.0 + shiftY, panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(0.0);
     }
     if (st.titleField) st.titleField.setAlpha_(0.0);
@@ -787,10 +1009,11 @@
     const rfv = st.rootFolderView;
     if (!rfv) return;
 
-    const H = st.wantedFrame[3];
+    // Include 10pt visual breathing gap below the open glass card
+    const H = st.wantedFrame[3] + 10.0;
     const shift = st.yShift;
     const dimIcons = getDimIcons();
-    const dimAlpha = dimIcons ? 0.45 : 1.0;
+    const dimAlpha = dimIcons ? 0.50 : 1.0;
     const origR = st.originIconRect;
     const origCX = origR[0] + origR[2] * 0.5;
     const origCY = origR[1] + origR[3] * 0.5;
@@ -936,7 +1159,6 @@
       locStr: locStr
     };
 
-    if (responds(innerFC, "setBackgroundEffect:")) tryCall(() => innerFC.setBackgroundEffect_(0));
     return true;
   }
 
@@ -1255,5 +1477,5 @@
     if (tweakOn) applyFolderGridLayout(true);
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.2 ready (cols=" + getColumns() + ", material=" + getMaterial() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.3 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();

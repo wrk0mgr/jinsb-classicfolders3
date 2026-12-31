@@ -1,17 +1,17 @@
 {
   "id": "com.cf3.classicfolders3",
   "name": "ClassicFolders 3",
-  "version": "1.0.2",
+  "version": "1.0.3",
   "author": "CoolStar / Lizynz / jinsb port",
   "section": "Home Screen",
-  "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): full-width frosted/glass folder drawer with directional notch and smooth Home Screen icon shifting.",
+  "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): native Liquid Glass inline folder drawer with smooth Home Screen icon shifting.",
   "prefs": [
     {
       "key": "material",
       "title": "背景材质",
       "kind": "choice",
-      "options": ["自动", "浅色", "深色", "轻薄", "液态玻璃"],
-      "default": "自动"
+      "options": ["液态玻璃", "通透玻璃", "磨砂玻璃", "浅色", "深色"],
+      "default": "液态玻璃"
     },
     {
       "key": "labelColor",
@@ -26,6 +26,12 @@
       "kind": "choice",
       "options": ["3 列", "4 列"],
       "default": "4 列"
+    },
+    {
+      "key": "showArrow",
+      "title": "显示顶部指示箭头",
+      "kind": "switch",
+      "default": false
     },
     {
       "key": "dimIcons",
@@ -55,7 +61,7 @@
       "default": 1.0
     },
     {
-      "title": "现代模式纯代码绘制，无需重新打包 jinsb；关闭插件开关即可即时恢复原生文件夹。",
+      "title": "默认采用 iOS 27 原生液态玻璃样式；关闭插件开关即可即时恢复原生文件夹。",
       "kind": "note"
     }
   ]
