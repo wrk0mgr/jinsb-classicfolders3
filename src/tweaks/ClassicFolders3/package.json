@@ -1,7 +1,7 @@
 {
   "id": "com.cf3.classicfolders3",
   "name": "ClassicFolders 3",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "author": "CoolStar / Lizynz / jinsb port",
   "section": "Home Screen",
   "description": "ClassicFolders 3 Modern mode for iOS 27+ (jinsb): native Liquid Glass inline folder drawer with smooth Home Screen icon shifting.",
@@ -31,7 +31,7 @@
       "key": "showArrow",
       "title": "显示顶部指示箭头",
       "kind": "switch",
-      "default": false
+      "default": true
     },
     {
       "key": "dimIcons",

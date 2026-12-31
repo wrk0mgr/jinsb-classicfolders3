@@ -1,17 +1,18 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.3)
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.4)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
 //   - Defaults to Apple's native iOS 27 Liquid Glass folder style (reuses SpringBoard's native
 //     SBFloatyFolderBackgroundClipView / _newPageBackgroundView, with UIGlassEffectStyleClear fallback).
+//   - Seamless Liquid Glass directional pointer arrow enabled by default (matches card material & rim).
 //   - Fixes bottom-row icon label legibility shadow clipping by matching SBIconListView's exact
 //     row stride (94pt) and extending scrollView cleanly to the bottom of the glass card.
-//   - Harmonious iOS 27 squircle proportions aligned with Home Screen icons & widgets; optional notch.
 //   - Lean 16 block-free hooks + cached SpringBoard references (0 block hooks, zero open/close stutter).
 
 (function () {
   "use strict";
 
   const ARROW_H_ON = 10.0;
-  const ARROW_W = 24.0;
+  const ARROW_BOX = 16.0;
+  const ARROW_ROT = [0.70710678, 0.70710678, -0.70710678, 0.70710678, 0.0, 0.0]; // 45 deg
   const TITLE_H = 44.0;
   const DOTS_H = 22.0;
   const GRID_ROWS = 4;
@@ -44,8 +45,6 @@
     UIBlurEffect: cls("UIBlurEffect"),
     UIGlassEffect: cls("UIGlassEffect"),
     UIVisualEffectView: cls("UIVisualEffectView"),
-    CAShapeLayer: cls("CAShapeLayer"),
-    UIBezierPath: cls("UIBezierPath"),
     UITapGestureRecognizer: cls("UITapGestureRecognizer"),
     SBIconController: cls("SBIconController"),
     SBFloatyFolderController: cls("SBFloatyFolderController"),
@@ -150,7 +149,8 @@
   }
 
   function getShowArrow() {
-    return !!pref("showArrow");
+    const v = pref("showArrow");
+    return v === null || v === undefined ? true : !!v;
   }
 
   function getDimIcons() {
@@ -180,8 +180,8 @@
     if (C.SBFloatyFolderView && responds(C.SBFloatyFolderView, "defaultCornerRadius")) {
       const stockR = tryCall(() => Number(C.SBFloatyFolderView.defaultCornerRadius()), 0);
       if (Number.isFinite(stockR) && stockR >= 20.0 && stockR <= 48.0) {
-        // Harmonize with Home Screen widgets (~28pt) and stock folders (~34-38pt)
-        r = Math.max(28.0, Math.min(34.0, stockR));
+        // Harmonize with Home Screen widgets (~28-30pt) and keep room for column-0 pointer arrow
+        r = Math.max(26.0, Math.min(32.0, stockR));
       }
     }
     cachedCornerR = r;
@@ -453,60 +453,36 @@
     return isLightTitle(labelPref, material) ? C.UIColor.whiteColor() : C.UIColor.blackColor();
   }
 
-  function makeNotchFillColor(material) {
-    if (material === "浅色") return C.UIColor.colorWithWhite_alpha_(0.96, 0.72);
-    if (material === "深色") return C.UIColor.colorWithWhite_alpha_(0.12, 0.65);
-    if (material === "液态玻璃" || material === "通透玻璃") return C.UIColor.colorWithWhite_alpha_(1.0, 0.22);
-    return C.UIColor.colorWithWhite_alpha_(0.95, 0.36);
-  }
-
   function makeBorderColor(material) {
     if (material === "浅色") return C.UIColor.colorWithWhite_alpha_(0.0, 0.12);
     return C.UIColor.colorWithWhite_alpha_(1.0, 0.22);
   }
 
-  function buildNotchPath(arrowCenterX, panelW, panelH, flipped) {
-    const cornerR = getCornerRadius();
-    const halfW = ARROW_W * 0.5;
-    const minAX = cornerR + halfW + 2.0;
-    const maxAX = panelW - cornerR - halfW - 2.0;
-    const ax = maxAX > minAX ? Math.max(minAX, Math.min(maxAX, arrowCenterX)) : panelW * 0.5;
-
-    const p = C.UIBezierPath.bezierPath();
-    if (!flipped) {
-      const base = ARROW_H_ON + 1.0;
-      p.moveToPoint_([ax - halfW, base]);
-      p.addLineToPoint_([ax - 2.2, 2.2]);
-      p.addQuadCurveToPoint_controlPoint_([ax + 2.2, 2.2], [ax, 0.5]);
-      p.addLineToPoint_([ax + halfW, base]);
-      p.closePath();
-    } else {
-      const base = panelH - ARROW_H_ON - 1.0;
-      p.moveToPoint_([ax - halfW, base]);
-      p.addLineToPoint_([ax - 2.2, panelH - 2.2]);
-      p.addQuadCurveToPoint_controlPoint_([ax + 2.2, panelH - 2.2], [ax, panelH - 0.5]);
-      p.addLineToPoint_([ax + halfW, base]);
-      p.closePath();
-    }
-    return p;
-  }
-
-  function updateNotchPath(st, panelW, panelH, arrowCenterX, flipped) {
-    if (!st.arrowLayer) return;
+  function updateArrowLayout(st, panelW, panelH, arrowCenterX, flipped) {
+    if (!st.arrowClipView || !st.arrowGlassView) return;
     if (!st.showArrow || panelW < 60.0 || panelH < 40.0) {
-      st.arrowLayer.setHidden_(true);
+      st.arrowClipView.setHidden_(true);
       return;
     }
-    st.arrowLayer.setHidden_(false);
+    st.arrowClipView.setHidden_(false);
     if (Math.abs(st.lastPanelW - panelW) < 0.5 &&
         Math.abs(st.lastPanelH - panelH) < 0.5 &&
         Math.abs(st.lastArrowX - arrowCenterX) < 0.5 &&
         st.lastFlipped === flipped) {
       return;
     }
-    const p = buildNotchPath(arrowCenterX, panelW, panelH, flipped);
-    st.arrowLayer.setFrame_([0, 0, panelW, panelH]);
-    st.arrowLayer.setPath_(p.CGPath());
+    const cornerR = getCornerRadius();
+    const minAX = cornerR + 11.0;
+    const maxAX = panelW - cornerR - 11.0;
+    const ax = maxAX > minAX ? Math.max(minAX, Math.min(maxAX, arrowCenterX)) : panelW * 0.5;
+
+    if (!flipped) {
+      st.arrowClipView.setFrame_([0.0, 0.0, panelW, ARROW_H_ON]);
+      st.arrowGlassView.setCenter_([ax, ARROW_H_ON + 0.5]);
+    } else {
+      st.arrowClipView.setFrame_([0.0, panelH - ARROW_H_ON, panelW, ARROW_H_ON]);
+      st.arrowGlassView.setCenter_([ax, -0.5]);
+    }
     st.lastPanelW = panelW;
     st.lastPanelH = panelH;
     st.lastArrowX = arrowCenterX;
@@ -556,7 +532,8 @@
       nativeBgInner: null,
       effectBackdropView: null,
       backdropView: null,
-      arrowLayer: null,
+      arrowClipView: null,
+      arrowGlassView: null,
       titleLabel: null,
       titleField: null,
       scrollView: null,
@@ -679,12 +656,20 @@
     st.effectBackdropView = effectBackdrop;
     containerView.addSubview_(effectBackdrop);
 
-    // Optional vector pointer notch (disabled by default for pure iOS 27 Liquid Glass harmony)
-    const arrowLayer = C.CAShapeLayer.layer();
-    arrowLayer.setFillColor_(makeNotchFillColor(material).CGColor());
-    arrowLayer.setHidden_(true);
-    containerView.layer().addSublayer_(arrowLayer);
-    st.arrowLayer = arrowLayer;
+    // Native Liquid Glass directional pointer (rotated rounded-square UIVisualEffectView clipped cleanly at card edge)
+    const arrowClipView = C.UIView.alloc().initWithFrame_([0, 0, 0, ARROW_H_ON]);
+    arrowClipView.setClipsToBounds_(true);
+    arrowClipView.setBackgroundColor_(C.UIColor.clearColor());
+    arrowClipView.setUserInteractionEnabled_(false);
+    const arrowGlassView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
+    arrowGlassView.setBounds_([0.0, 0.0, ARROW_BOX, ARROW_BOX]);
+    applyRoundedCorners(arrowGlassView, 3.5);
+    arrowGlassView.setTransform_(ARROW_ROT);
+    arrowGlassView.setUserInteractionEnabled_(false);
+    arrowClipView.addSubview_(arrowGlassView);
+    containerView.addSubview_(arrowClipView);
+    st.arrowClipView = arrowClipView;
+    st.arrowGlassView = arrowGlassView;
 
     // Clean left-aligned folder title label
     const titleFont = C.UIFont.systemFontOfSize_weight_(19.0, 0.25);
@@ -778,9 +763,17 @@
     }
     st.backdropView = useNative ? st.nativeBackdropView : st.effectBackdropView;
 
-    if (st.arrowLayer) {
-      st.arrowLayer.setFillColor_(makeNotchFillColor(material).CGColor());
-      st.arrowLayer.setHidden_(!st.showArrow);
+    if (st.arrowClipView && st.arrowGlassView) {
+      st.arrowGlassView.setEffect_(makeVisualEffect(material));
+      const aLayer = st.arrowGlassView.layer();
+      if (material === "液态玻璃" || material === "通透玻璃" || material === "磨砂玻璃") {
+        aLayer.setBorderWidth_(0.0);
+      } else {
+        aLayer.setBorderWidth_(0.5);
+        aLayer.setBorderColor_(makeBorderColor(material).CGColor());
+      }
+      st.arrowClipView.setHidden_(!st.showArrow);
+      st.arrowClipView.setAlpha_(st.isOpen && st.showArrow ? 1.0 : 0.0);
     }
     if (st.titleLabel) {
       st.titleLabel.setTextColor_(titleColor);
@@ -875,19 +868,19 @@
     fv.bringSubviewToFront_(st.containerView);
 
     const arrowX = (st.originIconRect[0] + st.originIconRect[2] * 0.5) - st.openFrame[0];
-    updateNotchPath(st, m.panelW, m.panelH, arrowX, st.isInDock);
+    updateArrowLayout(st, m.panelW, m.panelH, arrowX, st.isInDock);
 
     if (st.isOpen) {
       setBackdropFrame(st, [0.0, bodyTop, m.panelW, bodyH]);
       st.backdropView.setAlpha_(1.0);
-      if (st.arrowLayer && st.showArrow) st.arrowLayer.setOpacity_(1.0);
+      if (st.arrowClipView) st.arrowClipView.setAlpha_(st.showArrow ? 1.0 : 0.0);
     } else {
       // Smoothly rounded collapsed pill anchored at icon edge (never squishes corner curvature)
       const collapsedH = Math.min(bodyH, 44.0);
       const collapsedY = st.isInDock ? (bodyH - collapsedH) : bodyTop;
       setBackdropFrame(st, [0.0, collapsedY, m.panelW, collapsedH]);
       st.backdropView.setAlpha_(0.0);
-      if (st.arrowLayer) st.arrowLayer.setOpacity_(0.0);
+      if (st.arrowClipView) st.arrowClipView.setAlpha_(0.0);
     }
 
     const contentAlpha = st.isOpen ? (1.0 - st.magnificationFraction) : 0.0;
@@ -955,7 +948,7 @@
       setBackdropFrame(st, [0.0, bodyTop, panelW, bodyH]);
       st.backdropView.setAlpha_(1.0);
     }
-    if (st.arrowLayer && st.showArrow) st.arrowLayer.setOpacity_(1.0);
+    if (st.arrowClipView && st.showArrow) st.arrowClipView.setAlpha_(1.0);
     if (st.titleLabel) {
       st.titleLabel.setFrame_([20.0, bodyTop + 13.0, panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(st.editing ? 0.0 : 1.0);
@@ -984,7 +977,7 @@
       setBackdropFrame(st, [0.0, collapsedY, panelW, collapsedH]);
       st.backdropView.setAlpha_(0.0);
     }
-    if (st.arrowLayer) st.arrowLayer.setOpacity_(0.0);
+    if (st.arrowClipView) st.arrowClipView.setAlpha_(0.0);
     if (st.titleLabel) {
       st.titleLabel.setFrame_([20.0, bodyTop + 13.0 + shiftY, panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(0.0);
@@ -1477,5 +1470,5 @@
     if (tweakOn) applyFolderGridLayout(true);
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.3 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.4 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();
