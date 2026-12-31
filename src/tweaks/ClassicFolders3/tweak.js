@@ -1,20 +1,22 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.5)
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.6)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
-//   - Fuses pointer arrow & folder card into a single unbroken Liquid Glass shape via UIGlassContainerEffect.
-//   - Uses a scoped SBHCustomIconListLayoutProvider ONLY on open SBFloatyFolderView (never mutates the
-//     global SBIconLocationFolder 3x3 config, so new & edited closed folder icons stay native 3x3).
-//   - Edit mode fixes: generous TOP_INSET (14pt) + edit header spacing so delete (-) badges never clip;
-//     folder title renaming works reliably (sets open state, brings titleField to front, hooks textField
-//     delegate lifecycle, and shifts card above the keyboard while typing).
+//   - Fuses pointer arrow & folder card into a single unbroken Liquid Glass shape via UIGlassContainerEffect,
+//     keeping both child glass views pinned at alpha=1.0 and fading glassContainer atomically (zero mid-animation diamond split).
+//   - Automatically expands upward or downward based on available space above/below the folder icon (with matching
+//     arrow direction and mirrored Home Screen icon shifting).
+//   - Uses a scoped SBHCustomIconListLayoutProvider ONLY on open SBFloatyFolderView (closed folder icons stay native 3x3).
+//   - Edit mode fixes: generous TOP_INSET (14pt) + edit header spacing so delete (-) badges never clip; working rename.
 //   - Zero @? block-bearing hooks (21 block-free hooks total) + cached SpringBoard references.
 
 (function () {
   "use strict";
 
   const ARROW_H_ON = 11.0;
-  const ARROW_BOX_GLASS = 20.0;
+  const ARROW_BOX_GLASS = 18.0;
   const ARROW_BOX_BLUR = 16.0;
   const ARROW_ROT = [0.70710678, 0.70710678, -0.70710678, 0.70710678, 0.0, 0.0]; // 45 deg
+  const IDENTITY = [1.0, 0.0, 0.0, 1.0, 0.0, 0.0];
+  const COLLAPSE_SCALE = 0.14;
   const TITLE_H_NORMAL = 38.0;
   const TITLE_H_EDIT = 50.0;
   const DOTS_H = 22.0;
@@ -471,6 +473,21 @@
     return maxAX > minAX ? Math.max(minAX, Math.min(maxAX, rawX)) : panelW * 0.5;
   }
 
+  // Uniform isotropic scale anchored right at the folder icon's visual center so the entire
+  // fused Liquid Glass card blooms smoothly out of the icon with alpha=1.0 on EVERY frame (0 flicker!)
+  function computeCollapsedTransform(st, panelW, panelH) {
+    const origR = st.originIconRect;
+    const wx = st.wantedFrame[0];
+    const wy = st.wantedFrame[1];
+    const iconCX = origR[0] + origR[2] * 0.5;
+    const iconImageCY = origR[1] + Math.min(origR[3], ICON_H) * 0.5;
+    const px = iconCX - wx;
+    const py = iconImageCY - wy;
+    const tx = px - panelW * 0.5;
+    const ty = py - panelH * 0.5;
+    return [COLLAPSE_SCALE, 0.0, 0.0, COLLAPSE_SCALE, tx, ty];
+  }
+
   function updateArrowLayout(st, panelW, panelH, bodyTop, bodyH, flipped) {
     const ax = computeArrowX(st, panelW);
     st.arrowX = ax;
@@ -480,12 +497,9 @@
       if (st.arrowGlassView) {
         st.arrowGlassView.setHidden_(!st.showArrow);
         if (st.showArrow) {
-          // Overlaps backdropView inside UIGlassContainerEffect so GPU metaball merges them with ZERO seam!
-          const openCY = flipped ? (bodyH - 2.5) : (bodyTop + 2.5);
-          const collapsedH = Math.min(bodyH, 44.0);
-          const collapsedY = flipped ? (bodyH - collapsedH) : bodyTop;
-          const closedCY = flipped ? (collapsedY + collapsedH - 10.0) : (collapsedY + 10.0);
-          st.arrowGlassView.setCenter_([ax, st.isOpen ? openCY : closedCY]);
+          // Permanently pinned at the anchored edge at alpha=1.0 inside UIGlassContainerEffect
+          const openCY = flipped ? (bodyH - 1.5) : (bodyTop + 1.5);
+          st.arrowGlassView.setCenter_([ax, openCY]);
         }
       }
       return;
@@ -527,6 +541,7 @@
       isOpen: false,
       isClosing: false,
       isInDock: false,
+      expandUpward: false,
       isEditingTitle: false,
       viewsSetup: false,
       showArrow: true,
@@ -548,6 +563,7 @@
       dismissView: null,
       tapRecognizer: null,
       containerView: null,
+      cardView: null,
       glassContainer: null,
       backdropView: null,
       arrowGlassView: null,
@@ -641,36 +657,50 @@
     st.dismissView = dismissView;
     fv.addSubview_(dismissView);
 
-    // Outer container holds fused Liquid Glass container + title + icons + page control
+    // Outer container holds openFrame with identity transform (hidden until openClassicFolder has real originIconRect)
     const containerView = C.UIView.alloc().initWithFrame_([0, 0, 0, 0]);
     containerView.setClipsToBounds_(false);
     containerView.setBackgroundColor_(C.UIColor.clearColor());
+    containerView.setHidden_(true);
     st.containerView = containerView;
+
+    // Inner cardView scales smoothly out of / back into the folder icon while keeping all Liquid Glass views at alpha=1.0
+    const cardView = C.UIView.alloc().initWithFrame_([0, 0, 0, 0]);
+    cardView.setClipsToBounds_(false);
+    cardView.setBackgroundColor_(C.UIColor.clearColor());
+    containerView.addSubview_(cardView);
+    st.cardView = cardView;
 
     // UIGlassContainerEffect view merges backdropView + arrowGlassView into ONE seamless Liquid Glass shape
     const glassContainerEff = makeGlassContainerEffect();
     const glassContainer = C.UIVisualEffectView.alloc().initWithEffect_(isGlassMaterial(material) ? glassContainerEff : null);
     glassContainer.setClipsToBounds_(false);
     glassContainer.setUserInteractionEnabled_(false);
-    containerView.addSubview_(glassContainer);
+    glassContainer.setAlpha_(1.0);
+    if (responds(glassContainer, "setTintAdjustmentMode:")) glassContainer.setTintAdjustmentMode_(1);
+    cardView.addSubview_(glassContainer);
     st.glassContainer = glassContainer;
 
     const glassHost = responds(glassContainer, "contentView") ? glassContainer.contentView() : glassContainer;
     if (glassHost) glassHost.setClipsToBounds_(false);
 
-    // Main continuous-squircle Liquid Glass / Blur card
+    // Main continuous-squircle Liquid Glass / Blur card (always at full frame & alpha=1.0)
     const backdropView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
     applyRoundedCorners(backdropView, cornerR);
     backdropView.setUserInteractionEnabled_(false);
+    backdropView.setAlpha_(1.0);
+    if (responds(backdropView, "setTintAdjustmentMode:")) backdropView.setTintAdjustmentMode_(1);
     glassHost.addSubview_(backdropView);
     st.backdropView = backdropView;
 
-    // Fused Liquid Glass arrow (direct sibling inside glassContainer.contentView so SDF metaball fuses seamlessly)
+    // Fused Liquid Glass arrow (direct sibling inside glassContainer.contentView at alpha=1.0 always)
     const arrowGlassView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
     arrowGlassView.setBounds_([0.0, 0.0, ARROW_BOX_GLASS, ARROW_BOX_GLASS]);
-    applyRoundedCorners(arrowGlassView, 5.5);
+    applyRoundedCorners(arrowGlassView, 5.0);
     arrowGlassView.setTransform_(ARROW_ROT);
     arrowGlassView.setUserInteractionEnabled_(false);
+    arrowGlassView.setAlpha_(1.0);
+    if (responds(arrowGlassView, "setTintAdjustmentMode:")) arrowGlassView.setTintAdjustmentMode_(1);
     glassHost.addSubview_(arrowGlassView);
     st.arrowGlassView = arrowGlassView;
 
@@ -679,13 +709,14 @@
     arrowClipView.setClipsToBounds_(true);
     arrowClipView.setBackgroundColor_(C.UIColor.clearColor());
     arrowClipView.setUserInteractionEnabled_(false);
+    arrowClipView.setAlpha_(1.0);
     const arrowBlurView = C.UIVisualEffectView.alloc().initWithEffect_(makeVisualEffect(material));
     arrowBlurView.setBounds_([0.0, 0.0, ARROW_BOX_BLUR, ARROW_BOX_BLUR]);
     applyRoundedCorners(arrowBlurView, 3.5);
     arrowBlurView.setTransform_(ARROW_ROT);
     arrowBlurView.setUserInteractionEnabled_(false);
     arrowClipView.addSubview_(arrowBlurView);
-    containerView.addSubview_(arrowClipView);
+    cardView.addSubview_(arrowClipView);
     st.arrowClipView = arrowClipView;
     st.arrowBlurView = arrowBlurView;
 
@@ -697,27 +728,27 @@
     titleLabel.setFont_(titleFont);
     titleLabel.setTextAlignment_(0);
     titleLabel.setUserInteractionEnabled_(false);
-    containerView.addSubview_(titleLabel);
+    cardView.addSubview_(titleLabel);
     st.titleLabel = titleLabel;
 
     const scrollView = responds(fv, "scrollView") ? fv.scrollView() : null;
     if (scrollView) {
       scrollView.setClipsToBounds_(true);
       scrollView.setShowsHorizontalScrollIndicator_(false);
-      scrollView.setTransform_([1, 0, 0, 1, 0, 0]);
+      scrollView.setTransform_(IDENTITY);
       const sLayer = scrollView.layer();
       if (sLayer && responds(sLayer, "setMaskedCorners:")) {
         sLayer.setCornerRadius_(cornerR);
         sLayer.setMaskedCorners_(12); // bottom-left (4) | bottom-right (8)
         if (responds(sLayer, "setCornerCurve:")) sLayer.setCornerCurve_("continuous");
       }
-      containerView.addSubview_(scrollView);
+      cardView.addSubview_(scrollView);
       st.scrollView = scrollView;
     }
 
     const pageControl = responds(fv, "pageControl") ? fv.pageControl() : null;
     if (pageControl) {
-      containerView.addSubview_(pageControl);
+      cardView.addSubview_(pageControl);
       st.pageControl = pageControl;
     }
 
@@ -730,7 +761,7 @@
       titleField.setAlpha_(0.0);
       titleField.setFont_(titleFont);
       titleField.setTextAlignment_(0);
-      containerView.addSubview_(titleField);
+      cardView.addSubview_(titleField);
       st.titleField = titleField;
     }
 
@@ -769,11 +800,14 @@
 
     if (st.glassContainer) {
       st.glassContainer.setEffect_(hasGlassContainer ? makeGlassContainerEffect() : null);
+      // NEVER lower alpha on Liquid Glass — keeps GPU SDF shader 100% consistent with zero flash!
+      st.glassContainer.setAlpha_(1.0);
     }
 
     const eff = makeVisualEffect(material);
     if (st.backdropView) {
       st.backdropView.setEffect_(eff);
+      st.backdropView.setAlpha_(1.0);
       const bLayer = st.backdropView.layer();
       if (glass) {
         bLayer.setBorderWidth_(0.0);
@@ -786,7 +820,7 @@
       st.arrowGlassView.setEffect_(eff);
       st.arrowGlassView.layer().setBorderWidth_(0.0);
       st.arrowGlassView.setHidden_(!(hasGlassContainer && st.showArrow));
-      st.arrowGlassView.setAlpha_(st.isOpen && hasGlassContainer && st.showArrow ? 1.0 : 0.0);
+      st.arrowGlassView.setAlpha_(1.0);
     }
     if (st.arrowClipView && st.arrowBlurView) {
       st.arrowBlurView.setEffect_(eff);
@@ -799,7 +833,7 @@
       }
       const showBlurArrow = !hasGlassContainer && st.showArrow;
       st.arrowClipView.setHidden_(!showBlurArrow);
-      st.arrowClipView.setAlpha_(st.isOpen && showBlurArrow ? 1.0 : 0.0);
+      st.arrowClipView.setAlpha_(1.0);
     }
     if (st.titleLabel) {
       st.titleLabel.setTextColor_(titleColor);
@@ -855,26 +889,47 @@
     let panelH = arrowH + titleH + scrollVisibleH + dotsH;
 
     const safe = tryCall(() => fv.safeAreaInsets(), [59, 0, 34, 0]) || [59, 0, 34, 0];
+    const topLimit = safe[0] + 10.0;
+    const bottomLimit = bh - safe[2] - 16.0;
     const maxAllowedH = bh - safe[0] - safe[2] - 116.0;
     if (maxAllowedH > 180.0 && panelH > maxAllowedH) panelH = maxAllowedH;
 
+    const origR = st.originIconRect;
+    const iconGap = showArrow ? 3.0 : 8.0;
+    const dockTop = (cachedDockView && tryCall(() => cachedDockView.frame()[1], 0) > 100.0)
+      ? cachedDockView.frame()[1]
+      : (bh - safe[2] - 96.0);
+
+    // Automatically decide upward vs downward expansion based on available space above/below the folder icon
+    let expandUpward = st.isInDock;
+    if (!st.isInDock) {
+      const dockBoundary = dockTop - 8.0;
+      const spaceBelowDock = dockBoundary - (origR[1] + origR[3] + iconGap);
+      const spaceAbove = (origR[1] - iconGap) - topLimit;
+      if (panelH > spaceBelowDock && spaceAbove > spaceBelowDock) {
+        expandUpward = true;
+      }
+    }
+
     let yPos = 0.0;
     let yShift = 0.0;
-    const origR = st.originIconRect;
     if (st.isInDock) {
-      const dockTop = cachedDockView ? cachedDockView.frame()[1] : (bh - safe[2] - 96.0);
-      yPos = dockTop - panelH - 8.0;
-      if (yPos < safe[0] + 8.0) yPos = safe[0] + 8.0;
+      yPos = dockTop - panelH - 6.0;
+      if (yPos < topLimit) yPos = topLimit;
+    } else if (expandUpward) {
+      yPos = origR[1] - iconGap - panelH;
+      if (yPos < topLimit) {
+        yShift = topLimit - yPos;
+      }
     } else {
-      yPos = origR[1] + origR[3] + (showArrow ? 3.0 : 8.0);
-      if (yPos < safe[0] + 60.0) yPos = safe[0] + 60.0;
-      const bottomLimit = bh - safe[2] - 16.0;
+      yPos = origR[1] + origR[3] + iconGap;
+      if (yPos < topLimit + 50.0) yPos = topLimit + 50.0;
       if (yPos + panelH > bottomLimit) {
         yShift = bottomLimit - (yPos + panelH);
       }
     }
 
-    return { bw, bh, hMargin, panelW, panelH, arrowH, titleH, showArrow, yPos, yShift, lists, showDots, dotsH, editing };
+    return { bw, bh, hMargin, panelW, panelH, arrowH, titleH, showArrow, expandUpward, yPos, yShift, lists, showDots, dotsH, editing };
   }
 
   function layoutClassicFolder(fv, st) {
@@ -887,11 +942,13 @@
     st.arrowH = m.arrowH;
     st.titleH = m.titleH;
     st.showArrow = m.showArrow;
+    st.expandUpward = m.expandUpward;
     st.scrollH = Math.max(80.0, m.panelH - m.arrowH - m.titleH - m.dotsH);
     st.showDots = m.showDots;
     st.editing = m.editing;
 
-    const bodyTop = st.isInDock ? 0.0 : m.arrowH;
+    const flipped = st.expandUpward;
+    const bodyTop = flipped ? 0.0 : m.arrowH;
     const bodyH = m.panelH - m.arrowH;
 
     // Keep card raised above the keyboard while the user is actively typing a new folder name
@@ -902,31 +959,26 @@
     st.containerView.setFrame_(targetContainerFrame);
     fv.bringSubviewToFront_(st.containerView);
 
+    if (st.cardView) {
+      st.cardView.setBounds_([0.0, 0.0, m.panelW, m.panelH]);
+      st.cardView.setCenter_([m.panelW * 0.5, m.panelH * 0.5]);
+      st.cardView.setTransform_(st.isOpen ? IDENTITY : computeCollapsedTransform(st, m.panelW, m.panelH));
+    }
+
     if (st.glassContainer) {
       st.glassContainer.setFrame_([0.0, 0.0, m.panelW, m.panelH]);
+      st.glassContainer.setAlpha_(1.0);
     }
 
-    updateArrowLayout(st, m.panelW, m.panelH, bodyTop, bodyH, st.isInDock);
-
-    if (st.isOpen) {
-      st.backdropView.setFrame_([0.0, bodyTop, m.panelW, bodyH]);
-      st.backdropView.setAlpha_(1.0);
-      if (st.useGlassContainer && st.arrowGlassView) st.arrowGlassView.setAlpha_(st.showArrow ? 1.0 : 0.0);
-      if (!st.useGlassContainer && st.arrowClipView) st.arrowClipView.setAlpha_(st.showArrow ? 1.0 : 0.0);
-    } else {
-      const collapsedH = Math.min(bodyH, 44.0);
-      const collapsedY = st.isInDock ? (bodyH - collapsedH) : bodyTop;
-      st.backdropView.setFrame_([0.0, collapsedY, m.panelW, collapsedH]);
-      st.backdropView.setAlpha_(0.0);
-      if (st.arrowGlassView) st.arrowGlassView.setAlpha_(0.0);
-      if (st.arrowClipView) st.arrowClipView.setAlpha_(0.0);
-    }
+    // Keep backdropView & arrowGlassView at their FULL final geometry & alpha=1.0 at all times
+    st.backdropView.setFrame_([0.0, bodyTop, m.panelW, bodyH]);
+    st.backdropView.setAlpha_(1.0);
+    updateArrowLayout(st, m.panelW, m.panelH, bodyTop, bodyH, flipped);
 
     const contentAlpha = st.isOpen ? (1.0 - st.magnificationFraction) : 0.0;
-    const contentShiftY = st.isOpen ? 0.0 : (st.isInDock ? 10.0 : -10.0);
 
     if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 12.0 + contentShiftY, m.panelW - 40.0, 24.0]);
+      st.titleLabel.setFrame_([20.0, bodyTop + 12.0, m.panelW - 40.0, 24.0]);
       st.titleLabel.setAlpha_(m.editing ? 0.0 : contentAlpha);
     }
     if (st.titleField) {
@@ -941,11 +993,11 @@
         if (responds(st.titleField, "setShowsEditUI:animated:")) {
           tryCall(() => st.titleField.setShowsEditUI_animated_(true, false));
         }
-        st.containerView.bringSubviewToFront_(st.titleField);
+        if (st.cardView) st.cardView.bringSubviewToFront_(st.titleField);
       } else if (responds(st.titleField, "setAllowsEditing:")) {
         tryCall(() => st.titleField.setAllowsEditing_(false));
       }
-      st.titleField.setFrame_([14.0, bodyTop + 8.0 + contentShiftY, m.panelW - 28.0, 38.0]);
+      st.titleField.setFrame_([14.0, bodyTop + 8.0, m.panelW - 28.0, 38.0]);
     }
 
     const scrollView = st.scrollView;
@@ -956,7 +1008,7 @@
       if (sLayer && responds(sLayer, "setMaskedCorners:")) {
         sLayer.setCornerRadius_(m.showDots ? 0.0 : getCornerRadius());
       }
-      scrollView.setFrame_([0.0, scrollTop + contentShiftY, m.panelW, scrollH]);
+      scrollView.setFrame_([0.0, scrollTop, m.panelW, scrollH]);
       scrollView.setAlpha_(contentAlpha);
       scrollView.setContentSize_([m.panelW * Math.max(1, m.lists.length), scrollH]);
 
@@ -988,74 +1040,26 @@
     }
   }
 
-  // Fast open-only animation target (zero redundant layout queries!)
+  // Fast open-only animation target: uniform bloom of cardView with glass views permanently at alpha=1.0 (0 flicker!)
   function applyExpandedVisuals(st) {
-    const panelW = st.openFrame[2];
-    const panelH = st.openFrame[3];
-    const arrowH = st.arrowH || 0.0;
-    const titleH = st.titleH || TITLE_H_NORMAL;
-    const bodyTop = st.isInDock ? 0.0 : arrowH;
-    const bodyH = panelH - arrowH;
     if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.openFrame);
-    if (st.backdropView) {
-      st.backdropView.setFrame_([0.0, bodyTop, panelW, bodyH]);
-      st.backdropView.setAlpha_(1.0);
-    }
-    if (st.useGlassContainer && st.arrowGlassView && st.showArrow) {
-      const openCY = st.isInDock ? (bodyH - 2.5) : (bodyTop + 2.5);
-      st.arrowGlassView.setCenter_([st.arrowX, openCY]);
-      st.arrowGlassView.setAlpha_(1.0);
-    } else if (!st.useGlassContainer && st.arrowClipView && st.showArrow) {
-      st.arrowClipView.setAlpha_(1.0);
-    }
-    if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 12.0, panelW - 40.0, 24.0]);
-      st.titleLabel.setAlpha_(st.editing ? 0.0 : 1.0);
-    }
-    if (st.titleField) {
-      st.titleField.setFrame_([14.0, bodyTop + 8.0, panelW - 28.0, 38.0]);
-      st.titleField.setAlpha_(st.editing ? 1.0 : 0.0);
-    }
-    if (st.scrollView) {
-      st.scrollView.setFrame_([0.0, bodyTop + titleH, panelW, st.scrollH]);
-      st.scrollView.setAlpha_(1.0);
-    }
+    if (st.cardView) st.cardView.setTransform_(IDENTITY);
+    if (st.titleLabel) st.titleLabel.setAlpha_(st.editing ? 0.0 : 1.0);
+    if (st.titleField) st.titleField.setAlpha_(st.editing ? 1.0 : 0.0);
+    if (st.scrollView) st.scrollView.setAlpha_(1.0);
     if (st.pageControl && st.showDots) st.pageControl.setAlpha_(1.0);
     if (st.wallBlurView) st.wallBlurView.setAlpha_(0.85);
   }
 
-  // Fast close-only animation target (zero layout queries!)
+  // Fast close-only animation target: shrinks smoothly straight back into the folder icon at alpha=1.0 (0 flicker!)
   function applyCollapsedVisuals(st) {
     const panelW = st.openFrame[2];
     const panelH = st.openFrame[3];
-    const arrowH = st.arrowH || 0.0;
-    const titleH = st.titleH || TITLE_H_NORMAL;
-    const bodyTop = st.isInDock ? 0.0 : arrowH;
-    const bodyH = panelH - arrowH;
-    const collapsedH = Math.min(bodyH, 44.0);
-    const collapsedY = st.isInDock ? (bodyH - collapsedH) : bodyTop;
-    const shiftY = st.isInDock ? 10.0 : -10.0;
-
     if (Math.abs(st.yShift) > 0.5 && st.containerView) st.containerView.setFrame_(st.wantedFrame);
-    if (st.backdropView) {
-      st.backdropView.setFrame_([0.0, collapsedY, panelW, collapsedH]);
-      st.backdropView.setAlpha_(0.0);
-    }
-    if (st.arrowGlassView) {
-      const closedCY = st.isInDock ? (collapsedY + collapsedH - 10.0) : (collapsedY + 10.0);
-      st.arrowGlassView.setCenter_([st.arrowX, closedCY]);
-      st.arrowGlassView.setAlpha_(0.0);
-    }
-    if (st.arrowClipView) st.arrowClipView.setAlpha_(0.0);
-    if (st.titleLabel) {
-      st.titleLabel.setFrame_([20.0, bodyTop + 12.0 + shiftY, panelW - 40.0, 24.0]);
-      st.titleLabel.setAlpha_(0.0);
-    }
+    if (st.cardView) st.cardView.setTransform_(computeCollapsedTransform(st, panelW, panelH));
+    if (st.titleLabel) st.titleLabel.setAlpha_(0.0);
     if (st.titleField) st.titleField.setAlpha_(0.0);
-    if (st.scrollView) {
-      st.scrollView.setFrame_([0.0, bodyTop + titleH + shiftY, panelW, st.scrollH]);
-      st.scrollView.setAlpha_(0.0);
-    }
+    if (st.scrollView) st.scrollView.setAlpha_(0.0);
     if (st.pageControl) st.pageControl.setAlpha_(0.0);
     if (st.wallBlurView) st.wallBlurView.setAlpha_(0.0);
   }
@@ -1078,6 +1082,7 @@
     const origR = st.originIconRect;
     const origCX = origR[0] + origR[2] * 0.5;
     const origCY = origR[1] + origR[3] * 0.5;
+    const origMinY = origR[1];
     const origMaxY = origR[1] + origR[3];
 
     const currentList = responds(rfv, "currentIconListView") ? rfv.currentIconListView() : null;
@@ -1099,6 +1104,9 @@
         let dy = 0.0;
         if (st.isInDock) {
           dy = -H;
+        } else if (st.expandUpward) {
+          dy = shift;
+          if (cy < origMinY - 4.0) dy -= H;
         } else {
           dy = shift;
           if (cy > origMaxY + 4.0) dy += H;
@@ -1117,10 +1125,14 @@
     }
 
     if (!st.isInDock && cachedDockView) {
-      const savedT = cachedDockView.transform();
-      st.savedViews.push({ view: cachedDockView, transform: savedT, moved: true, dimmed: dimIcons });
-      cachedDockView.setTransform_(translateTransform(savedT, H + shift));
-      if (dimIcons) cachedDockView.setAlpha_(0.65);
+      const dockDy = st.expandUpward ? shift : (H + shift);
+      const dockMoved = Math.abs(dockDy) > 0.5;
+      if (dockMoved || dimIcons) {
+        const savedT = dockMoved ? cachedDockView.transform() : null;
+        st.savedViews.push({ view: cachedDockView, transform: savedT, moved: dockMoved, dimmed: dimIcons });
+        if (dockMoved) cachedDockView.setTransform_(translateTransform(savedT, dockDy));
+        if (dimIcons) cachedDockView.setAlpha_(0.65);
+      }
     } else if (st.isInDock) {
       const dockList = responds(rfv, "dockListView") ? rfv.dockListView() : null;
       if (dockList && dimIcons) {
@@ -1285,6 +1297,7 @@
     try {
       st.isOpen = false;
       layoutClassicFolder(fv, st);
+      if (st.containerView) st.containerView.setHidden_(false);
 
       st.isOpen = true;
       const duration = animated ? 0.22 * getSpeed() : 0.0;
@@ -1318,6 +1331,7 @@
         applyCollapsedVisuals(st);
         restoreHomeShift(st);
       }, () => {
+        if (st.containerView) tryCall(() => st.containerView.setHidden_(true));
         cleanupFolderState(fv, st);
         if (onFinished) onFinished();
       });
@@ -1607,5 +1621,5 @@
     if (tweakOn) getCustomFolderLayoutProvider(getColumns());
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.5 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.6 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();
