@@ -1,8 +1,8 @@
-// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.7)
+// ClassicFolders 3 (Modern Mode) — jinsb JavaScript Plugin for iOS 27+ (v1.0.8)
 // Based on ClassicFolders 3 OSS (CoolStar / Lizynz), tuned for iOS 27 native Liquid Glass:
-//   - Classic full-width vertical drawer unfold/fold animation (no icon zoom/scale), while keeping
-//     glassContainer + backdropView + arrowGlassView permanently at alpha=1.0 and pinned at the anchored edge
-//     so Liquid Glass never flickers or splits the arrow into a diamond mid-animation.
+//   - Classic full-width vertical drawer unfold/fold animation (no icon zoom/scale), keeping Liquid Glass
+//     at alpha=1.0 during unfold and scheduling a native GPU render-server fade-out in the final 30% of
+//     close so the collapsed bar vanishes with zero pause/linger.
 //   - Automatically expands upward or downward based on available space above/below the folder icon.
 //   - Scoped SBHCustomIconListLayoutProvider ONLY on open SBFloatyFolderView (closed folder icons stay 3x3).
 //   - Edit mode fixes: unclipped delete (-) badges + working folder title rename.
@@ -133,6 +133,24 @@
     } else {
       fn();
       if (onDone) onDone();
+    }
+  }
+
+  function animateDelayed(delay, duration, curve, fn) {
+    const UIView = C.UIView;
+    if (duration > 0.001 && UIView && responds(UIView, "beginAnimations:context:")) {
+      UIView.beginAnimations_context_(null, 0);
+      if (delay > 0.001 && responds(UIView, "setAnimationDelay:")) UIView.setAnimationDelay_(delay);
+      UIView.setAnimationDuration_(duration);
+      UIView.setAnimationCurve_(curve);
+      UIView.setAnimationBeginsFromCurrentState_(true);
+      try {
+        fn();
+      } finally {
+        UIView.commitAnimations();
+      }
+    } else {
+      fn();
     }
   }
 
@@ -934,6 +952,7 @@
       targetContainerFrame = [targetContainerFrame[0], 196.0, targetContainerFrame[2], targetContainerFrame[3]];
     }
     st.containerView.setFrame_(targetContainerFrame);
+    st.containerView.setAlpha_(1.0);
     fv.bringSubviewToFront_(st.containerView);
 
     if (st.glassContainer) {
@@ -1349,7 +1368,7 @@
 
     suppressLayout = true;
     try {
-      animate(duration, 0, () => {
+      animate(duration, 1, () => {
         applyCollapsedVisuals(st);
         restoreHomeShift(st);
       }, () => {
@@ -1357,6 +1376,13 @@
         cleanupFolderState(fv, st);
         if (onFinished) onFinished();
       });
+      // Dissolve containerView natively on SpringBoard's render server during the final 32% of close
+      // so the collapsed glass strip never lingers waiting for JS timer/IPC completion.
+      if (duration > 0.01 && st.containerView) {
+        animateDelayed(duration * 0.66, duration * 0.32, 1, () => {
+          st.containerView.setAlpha_(0.0);
+        });
+      }
     } finally {
       suppressLayout = false;
     }
@@ -1389,10 +1415,16 @@
     if (activeState === st) activeState = null;
     tryCall(() => fv.endEditing_(true));
     if (animated) {
-      animate(0.18 * getSpeed(), 0, () => {
+      const dur = 0.18 * getSpeed();
+      animate(dur, 1, () => {
         applyCollapsedVisuals(st);
         restoreHomeShift(st);
       });
+      if (dur > 0.01 && st.containerView) {
+        animateDelayed(dur * 0.66, dur * 0.32, 1, () => {
+          st.containerView.setAlpha_(0.0);
+        });
+      }
     } else {
       restoreHomeShift(st);
     }
@@ -1643,5 +1675,5 @@
     if (tweakOn) getCustomFolderLayoutProvider(getColumns());
   });
 
-  log("ClassicFolders 3 Modern mode v1.0.7 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
+  log("ClassicFolders 3 Modern mode v1.0.8 ready (cols=" + getColumns() + ", material=" + getMaterial() + ", arrow=" + getShowArrow() + ")");
 })();
