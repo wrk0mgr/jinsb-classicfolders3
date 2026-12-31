@@ -1,0 +1,10 @@
+Package: me.lau.atria
+Name: Atria
+Version: 1.4.1+ios27.2.2
+Architecture: iphoneos-arm64
+Description: A proper homescreen layout editor. iOS 27 port of ren7995's Atria 1.4.1 (GPL-3.0) for the doublera1n (2nd Data) rootless jailbreak.
+Maintainer: dualboot
+Author: ren7995
+Section: Tweaks
+Depends: firmware (>= 13.0), mobilesubstrate, preferenceloader
+Conflicts: com.irepo.boxy4, me.kritanta.homepluspro

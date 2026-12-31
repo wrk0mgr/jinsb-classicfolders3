@@ -1,0 +1,17 @@
+{
+  "id": "com.34306.fbpluslite",
+  "name": "Facebook Plus Lite",
+  "version": "1.1",
+  "author": "34306, after Facebook Plus by S. SHAJON (GPL-3.0)",
+  "section": "Apps",
+  "app": "com.facebook.Facebook",
+  "description": "An example of a tweak for an app: watch stories without being seen, no jump to the next story, no ads in the feed, Reels, stories and videos, no shop and Messenger cards, tabs you do not use hidden.",
+  "prefs": [
+    { "key": "anonymous", "title": "Watch stories anonymously", "kind": "switch", "default": true },
+    { "key": "stay", "title": "Stay on a story when it ends", "kind": "switch", "default": true },
+    { "key": "noads", "title": "No ads in posts, Reels, stories and videos", "kind": "switch", "default": true },
+    { "key": "nocards", "title": "No shop and Messenger cards on posts and reels", "kind": "switch", "default": true },
+    { "key": "hidden", "title": "Tabs to hide (names, separated by commas)", "kind": "text", "default": "" },
+    { "key": "n1", "title": "For example: Reels, Groups. The names are those under the icons, in the language of the app.", "kind": "note" }
+  ]
+}

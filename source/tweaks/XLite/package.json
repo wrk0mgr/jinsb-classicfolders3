@@ -1,0 +1,12 @@
+{
+  "id": "com.34306.xlite",
+  "name": "X Lite",
+  "version": "1.0",
+  "author": "34306, after NeoFreeBird (GPL-3.0)",
+  "section": "Apps",
+  "app": "com.atebits.Tweetie2",
+  "description": "No promoted posts in the timelines, search and replies.",
+  "prefs": [
+    { "key": "noads", "title": "No promoted posts", "kind": "switch", "default": true }
+  ]
+}
