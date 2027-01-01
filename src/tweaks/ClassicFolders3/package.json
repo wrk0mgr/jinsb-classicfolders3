@@ -1,10 +1,10 @@
 {
   "id": "com.cf3.classicfolders3",
   "name": "ClassicFolders 3",
-  "version": "1.0.17",
+  "version": "1.0.18",
   "author": "CoolStar / Lizynz / jinsb port",
   "section": "Home Screen",
-  "description": "水滴文件夹（iOS 27+ jinsb）：真正的液态玻璃原地膨胀（Liquid Glass Morphing）——从文件夹图标自身 frame 与连续圆角弹簧拉伸展开、内部图标视差缩放渐显、高光玻璃描边平滑过渡，并向四周推开桌面图标。",
+  "description": "水滴文件夹（iOS 27+ jinsb）：无缝液态玻璃原地膨胀（Liquid Glass Morphing）——精准对齐图标坐标与快照无闪烁衔接，120Hz 物理弹簧展开、内部图标视差缩放渐显并向四周推开桌面图标。",
   "prefs": [
     {
       "key": "material",
