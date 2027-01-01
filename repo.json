@@ -5,12 +5,12 @@
   {
    "id": "com.cf3.classicfolders3",
    "name": "ClassicFolders 3",
-   "version": "1.0.16",
+   "version": "1.0.17",
    "author": "CoolStar / Lizynz / jinsb port",
-   "description": "水滴文件夹（iOS 27+ jinsb）：还原 iOS 27 原生控件液态玻璃水滴炸开动效（鼓泡→椭圆水滴炸开+高斯对焦模糊→液态花生融合收回），同步向四周推开桌面图标。",
+   "description": "水滴文件夹（iOS 27+ jinsb）：真正的液态玻璃原地膨胀（Liquid Glass Morphing）——从文件夹图标自身 frame 与连续圆角弹簧拉伸展开、内部图标视差缩放渐显、高光玻璃描边平滑过渡，并向四周推开桌面图标。",
    "section": "Home Screen",
-   "file": "packages/com.cf3.classicfolders3-1.0.16.json",
-   "sha256": "6d0ddf7b7548c46de6d6f0544b1c21fbcbc56ec91b85322751cfc31d9ecb4054",
+   "file": "packages/com.cf3.classicfolders3-1.0.17.json",
+   "sha256": "0bc33fbb469eb716fd87c3e8cf6cb5c5604b2138e1baac22e87275c0659e13d4",
    "icon": "icons/com.cf3.classicfolders3.png"
   }
  ],
