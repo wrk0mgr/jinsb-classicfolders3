@@ -1,4 +1,4 @@
-// DropletFolder / ClassicFolders 3 (Liquid Glass Morphing) — jinsb JavaScript Plugin for iOS 27+ (v1.0.18)
+// DropletFolder / ClassicFolders 3 (Liquid Glass Morphing) — jinsb JavaScript Plugin for iOS 27+ (v1.0.19)
 // Seamless iOS 27 Liquid Glass In-Place Morphing ("液态玻璃原地膨胀"):
 //   - Zero blurry/sharp folder-icon flash: captures a razor-sharp GPU snapshot of SBFolderIconImageView
 //     placed ABOVE backdropView inside contentCardView, hides the underlying real SBIconView immediately
@@ -926,6 +926,7 @@
     contentCardView.setBackgroundColor_(C.UIColor.clearColor());
     contentCardView.setAlpha_(1.0);
     contentCardView.setHidden_(true);
+    if (responds(contentCardView, "setTintAdjustmentMode:")) contentCardView.setTintAdjustmentMode_(1);
     st.contentCardView = contentCardView;
 
     // Inner full-size content host centered inside contentCardView (fades & scales independently of iconSnapView!)
@@ -1587,7 +1588,12 @@
       if (snap) {
         snap.setUserInteractionEnabled_(false);
         snap.setAlpha_(1.0);
-        st.contentCardView.addSubview_(snap);
+        // Place BELOW contentInnerView so the closed folder's dark glass backdrop NEVER veils/darkens open App icons!
+        if (st.contentInnerView) {
+          st.contentCardView.insertSubview_belowSubview_(snap, st.contentInnerView);
+        } else {
+          st.contentCardView.addSubview_(snap);
+        }
         st.iconSnapView = snap;
       }
     }
@@ -1733,9 +1739,10 @@
     const speed = getSpeed();
     const closeDur = animated ? 0.27 * speed : 0.0;
     const rimFadeDur = animated ? 0.16 * speed : 0.0;
-    const contentFadeDur = animated ? 0.095 * speed : 0.0;
-    const snapInDelay = animated ? 0.075 * speed : 0.0;
-    const snapInDur = animated ? Math.max(0.10, closeDur - snapInDelay - 0.02 * speed) : 0.0;
+    const contentFadeDelay = animated ? 0.04 * speed : 0.0;
+    const contentFadeDur = animated ? 0.13 * speed : 0.0;
+    const snapInDelay = animated ? 0.10 * speed : 0.0;
+    const snapInDur = animated ? Math.max(0.10, closeDur - snapInDelay - 0.015 * speed) : 0.0;
     const drop = getDropletOrigin(st);
 
     suppressLayout = true;
@@ -1822,15 +1829,12 @@
           if (st.rimOverlayView) st.rimOverlayView.setAlpha_(0.0);
         }, null, true, 0.0);
 
-        // Rapid open App-grid dissolve
-        animate(contentFadeDur, 2, () => {
+        // Keep folder icons at full brightness while shrinking (EaseIn + 40ms hold, NO premultiplied-black blur!)
+        animate(contentFadeDur, 1, () => {
           if (st.contentInnerView) st.contentInnerView.setAlpha_(0.0);
-        }, null, true, 0.0);
-        if (animated && st.contentInnerView) {
-          animateContentBlur(st.contentInnerView.layer(), 0.0, BLUR_RADIUS_MAX, contentFadeDur, true);
-        }
+        }, null, true, contentFadeDelay);
 
-        // Crisp closed-icon snapshot fades smoothly back in ABOVE the glass (ZERO blur -> sharp flash!)
+        // Crisp closed-icon snapshot fades in BELOW contentInnerView once container nears icon size
         animate(snapInDur, 2, () => {
           if (st.iconSnapView) st.iconSnapView.setAlpha_(1.0);
         }, null, true, snapInDelay);
@@ -2158,5 +2162,5 @@
     if (tweakOn) getCustomFolderLayoutProvider(getColumns());
   });
 
-  log("DropletFolder v1.0.18 ready (cols=" + getColumns() + ", material=" + getMaterial() + ")");
+  log("DropletFolder v1.0.19 ready (cols=" + getColumns() + ", material=" + getMaterial() + ")");
 })();
